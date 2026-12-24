@@ -2,7 +2,7 @@
 
 LLM API를 쓸 수 없는 환경의 프로그램이, 외부에 노출하지 않은 내 머신의 LLM을 비동기로 쓰게 하는 셀프 호스팅 서비스.
 
-> **상태: 설계 단계.** 실행 가능한 코드 없음. 아래는 첫 버전의 목표.
+> **상태: PoC 단계.** 작업 등록, 워커 실행, 결과 조회까지 동작. 아래 설명은 첫 버전의 목표이며 관리자 웹 UI 등 일부는 미구현([아직 없는 것](#아직-없는-것)).
 
 ## 목적
 
@@ -51,10 +51,54 @@ flowchart LR
 | 구성 요소 | 역할 |
 |---|---|
 | 서버 | 작업 저장, 워커에 작업 배정, 결과 반환. 큐는 SQLite 테이블 |
-| 워커 | LLM 머신에서 실행. 서버에서 가져온 작업을 `claude -p`로 처리. 도구와 개인 설정은 비활성화 |
+| 워커 | LLM 머신에서 실행. 서버에서 가져온 작업을 `claude -p`로 처리. 도구, 개인 설정, `@경로` 파일 읽기는 비활성화 |
 | 관리자 웹 UI | 워커 상태, 대기 중인 작업, 실패 이유 표시. 작업 취소와 다시 실행 |
 
 서버, 워커, 웹 UI 모두 바이너리 하나에 포함.
+
+## PoC 실행
+
+필요한 것:
+
+- Go 1.27
+- 로그인한 Claude Code. 확인한 버전은 macOS의 2.1.358
+- `scripts/poc.sh` 실행 시 추가로 `curl`, `jq`, `sqlite3`, `lsof`, `openssl`
+
+전체 시나리오 실행. 실제 `claude`를 호출하므로 구독 한도 사용.
+
+```sh
+scripts/poc.sh
+```
+
+손으로 실행하는 방법. 서버와 워커의 `LOCALHOSTESS_WORKER_TOKEN`은 같은 값.
+
+```sh
+go build ./cmd/localhostess
+export LOCALHOSTESS_CALLER_TOKEN=$(openssl rand -hex 32)
+export LOCALHOSTESS_WORKER_TOKEN=$(openssl rand -hex 32)
+
+./localhostess server &
+./localhostess worker --server http://127.0.0.1:8080 &
+
+curl -s http://127.0.0.1:8080/v1/jobs \
+  -H "Authorization: Bearer $LOCALHOSTESS_CALLER_TOKEN" \
+  -d '{"model":"haiku","prompt":"Say hello."}'
+
+curl -s "http://127.0.0.1:8080/v1/jobs/<id>?wait=30" \
+  -H "Authorization: Bearer $LOCALHOSTESS_CALLER_TOKEN"
+```
+
+서버의 임대 시간(`--lease`)은 워커의 하트비트 간격(`--heartbeat`)보다 길어야 함. 나머지 설정은 `server -h`, `worker -h`로 확인.
+
+### 아직 없는 것
+
+- 관리자 웹 UI
+- 완료 7일 뒤 프롬프트와 결과 삭제. PoC에서는 계속 보관
+- 작업 중 잠자기 방지(`caffeinate`)
+- 컨테이너 이미지
+- 서버와 워커의 버전 확인
+- 토큰 생성 명령
+- `claude -p` 이외의 실행부
 
 ## 주의사항
 
@@ -70,6 +114,7 @@ flowchart LR
 - **관리자 웹 UI 포트의 인터넷 공개 금지.** 보관 중인 모든 프롬프트와 결과가 보이는 화면. 원격 접속은 SSH 포트 포워딩이나 VPN 사용.
 - **프롬프트와 결과는 서버 디스크에 평문 저장.** 기본 보관 기간은 완료 후 7일.
 - **로그인한 계정의 이메일과 작업 디렉터리 경로가 모델에 노출.** 답변에 섞여 나올 가능성 있음.
+- **개인 파일이 없는 별도 OS 계정에서 워커 실행 권장.** 프롬프트로 LLM 머신의 파일을 읽는 경로는 막았지만, 이 차단은 Claude Code의 동작에 의존. Claude Code를 올린 뒤에는 `scripts/poc.sh`로 재확인 필요.
 - **회사 망에서는 조직 정책 확인이 먼저.** 프롬프트가 호출 환경 밖으로 나가는 구조.
 
 ### 동작

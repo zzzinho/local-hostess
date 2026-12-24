@@ -1,0 +1,249 @@
+// Package server 는 호출자 API 와 워커 API.
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/zzzinho/local-hostess/internal/api"
+	"github.com/zzzinho/local-hostess/internal/store"
+)
+
+const (
+	maxWait = 30 * time.Second
+	// 요청 상한은 claude -p 의 stdin 상한(10MB)보다 작게.
+	maxRequestBody = 4 << 20
+	maxFinishBody  = 16 << 20
+	// json_schema 는 명령 인자로 전달되므로 별도 상한.
+	maxSchema    = 64 << 10
+	pollInterval = 200 * time.Millisecond
+)
+
+type Config struct {
+	CallerToken string
+	WorkerToken string
+}
+
+type server struct {
+	store *store.Store
+	log   *slog.Logger
+}
+
+func New(st *store.Store, cfg Config, log *slog.Logger) (http.Handler, error) {
+	if cfg.CallerToken == "" || cfg.WorkerToken == "" {
+		return nil, errors.New("caller token and worker token are required")
+	}
+	if cfg.CallerToken == cfg.WorkerToken {
+		return nil, errors.New("caller token and worker token must differ")
+	}
+	s := &server{store: st, log: log}
+	mux := http.NewServeMux()
+	caller, worker := requireToken(cfg.CallerToken), requireToken(cfg.WorkerToken)
+	mux.Handle("POST /v1/jobs", caller(s.create))
+	mux.Handle("GET /v1/jobs/{id}", caller(s.get))
+	mux.Handle("POST /v1/worker/claim", worker(s.claim))
+	mux.Handle("POST /v1/worker/jobs/{id}/heartbeat", worker(s.heartbeat))
+	mux.Handle("POST /v1/worker/jobs/{id}/finish", worker(s.finish))
+	return mux, nil
+}
+
+func requireToken(token string) func(http.HandlerFunc) http.Handler {
+	want := sha256.Sum256([]byte(token))
+	return func(next http.HandlerFunc) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			given, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			got := sha256.Sum256([]byte(given))
+			if !ok || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+				writeError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			next(w, r)
+		})
+	}
+}
+
+func (s *server) create(w http.ResponseWriter, r *http.Request) {
+	var req api.JobRequest
+	if !decode(w, r, maxRequestBody, &req) {
+		return
+	}
+	if string(req.JSONSchema) == "null" {
+		req.JSONSchema = nil
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if msg := invalid(req, key); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	id, err := s.store.Create(r.Context(), req, key)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.log.Info("job accepted", "job", id, "model", req.Model)
+	writeJSON(w, http.StatusAccepted, api.Created{ID: id})
+}
+
+func invalid(req api.JobRequest, key string) string {
+	switch {
+	case req.Model == "" || len(req.Model) > 200 || strings.ContainsFunc(req.Model, unicode.IsControl):
+		return "model is required, at most 200 bytes, without control characters"
+	case strings.TrimSpace(req.Prompt) == "":
+		return "prompt is required"
+	case len(req.JSONSchema) > maxSchema:
+		return "json_schema is too large"
+	case len(req.JSONSchema) > 0 && !bytes.HasPrefix(bytes.TrimSpace(req.JSONSchema), []byte("{")):
+		return "json_schema must be an object"
+	case len(key) > 200:
+		return "Idempotency-Key is too long"
+	}
+	return ""
+}
+
+func (s *server) get(w http.ResponseWriter, r *http.Request) {
+	var job api.Job
+	err := poll(r, func() (bool, error) {
+		var err error
+		job, err = s.store.Get(r.Context(), r.PathValue("id"))
+		return job.Status == api.Succeeded || job.Status == api.Failed, err
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
+}
+
+func (s *server) claim(w http.ResponseWriter, r *http.Request) {
+	var claim *api.Claim
+	var state store.State
+	err := poll(r, func() (bool, error) {
+		// 끊긴 연결에는 작업을 배정하지 않음.
+		if r.Context().Err() != nil {
+			return true, nil
+		}
+		var err error
+		claim, state, err = s.store.Claim(r.Context())
+		return claim != nil, err
+	})
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if claim == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.log.Info("job claimed", "job", claim.ID, "model", state.Model, "attempts", state.Attempts)
+	writeJSON(w, http.StatusOK, claim)
+}
+
+func (s *server) heartbeat(w http.ResponseWriter, r *http.Request) {
+	var req api.Heartbeat
+	if !decode(w, r, maxRequestBody, &req) {
+		return
+	}
+	if err := s.store.Heartbeat(r.Context(), r.PathValue("id"), req.LeaseToken); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) finish(w http.ResponseWriter, r *http.Request) {
+	var req api.Finish
+	if !decode(w, r, maxFinishBody, &req) {
+		return
+	}
+	switch req.Outcome.Kind {
+	case api.Success, api.TaskError, api.TransientError, api.WorkerError:
+	default:
+		writeError(w, http.StatusBadRequest, "unknown outcome kind")
+		return
+	}
+	id := r.PathValue("id")
+	state, err := s.store.Finish(r.Context(), id, req.LeaseToken, req.Outcome)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.log.Info("job finished", "job", id, "model", state.Model, "outcome", req.Outcome.Kind,
+		"status", state.Status, "attempts", state.Attempts)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// poll 은 done 이 참이 되거나 wait 초가 지날 때까지 check 반복.
+func poll(r *http.Request, check func() (done bool, err error)) error {
+	seconds, _ := strconv.Atoi(r.URL.Query().Get("wait"))
+	wait := min(time.Duration(max(seconds, 0))*time.Second, maxWait)
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
+	defer cancel()
+	for {
+		done, err := check()
+		if done || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
+func (s *server) fail(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, store.ErrKeyConflict), errors.Is(err, store.ErrLeaseLost):
+		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, context.Canceled):
+		writeError(w, http.StatusServiceUnavailable, "request canceled")
+	default:
+		s.log.Error("request failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+	}
+}
+
+// decode 는 모르는 필드를 거절. 지원하지 않는 옵션을 받고 무시하지 않기 위함.
+func decode(w http.ResponseWriter, r *http.Request, limit int64, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(v)
+	if err == nil {
+		if _, end := dec.Token(); end != io.EOF {
+			err = errors.New("unexpected data after JSON body")
+		}
+	}
+	if err == nil {
+		return true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+	} else {
+		writeError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
+	}
+	return false
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
