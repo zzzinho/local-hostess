@@ -66,7 +66,7 @@ type Outcome struct {
 }
 
 // WorkerHeader 는 워커 API 요청에 워커 ID 를 싣는 헤더.
-const WorkerHeader = "Localhostess-Worker"
+const WorkerHeader = "Squidward-Worker"
 
 type WorkerState string
 

@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/api"
-	"github.com/zzzinho/local-hostess/internal/llm"
+	"github.com/zzzinho/squidward/internal/api"
+	"github.com/zzzinho/squidward/internal/llm"
 )
 
 const (

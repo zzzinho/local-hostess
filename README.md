@@ -1,4 +1,4 @@
-# localhostess
+# squidward
 
 LLM API를 쓸 수 없는 환경의 프로그램이, 외부에 노출하지 않은 내 머신의 LLM을 비동기로 쓰게 하는 셀프 호스팅 서비스.
 
@@ -8,14 +8,14 @@ LLM API를 쓸 수 없는 환경의 프로그램이, 외부에 노출하지 않�
 
 LLM을 쓸 수 있는 머신과 LLM이 필요한 프로그램의 환경이 서로 다른 경우를 위한 도구. 머신에 포트를 여는 방법은 간단하지만 개인 머신의 외부 노출이 문제.
 
-localhostess의 해법은 둘 사이의 작업 큐.
+squidward의 해법은 둘 사이의 작업 큐.
 
 - 프로그램: 서버에 프롬프트 등록
 - LLM 머신: 서버에 접속해 작업을 가져와 실행
 - LLM 머신으로 들어오는 연결 없음
 - 머신이 자는 동안 작업은 큐에서 대기
 
-localhostess가 필요 없는 경우:
+squidward가 필요 없는 경우:
 
 - LLM API 키가 있고 프로그램에서 API 접속이 가능한 경우: API 직접 호출 권장
 - 프로그램과 LLM 머신을 같은 VPN에 둘 수 있는 경우: 더 단순하고 빠른 직접 연결 권장
@@ -70,28 +70,28 @@ flowchart LR
 scripts/poc.sh
 ```
 
-손으로 실행하는 방법. 서버와 워커의 `LOCALHOSTESS_WORKER_TOKEN`은 같은 값.
+손으로 실행하는 방법. 서버와 워커의 `SQUIDWARD_WORKER_TOKEN`은 같은 값.
 
 ```sh
-go build ./cmd/localhostess
-export LOCALHOSTESS_CALLER_TOKEN=$(openssl rand -hex 32)
-export LOCALHOSTESS_WORKER_TOKEN=$(openssl rand -hex 32)
-export LOCALHOSTESS_ADMIN_TOKEN=$(openssl rand -hex 32)
+go build ./cmd/squidward
+export SQUIDWARD_CALLER_TOKEN=$(openssl rand -hex 32)
+export SQUIDWARD_WORKER_TOKEN=$(openssl rand -hex 32)
+export SQUIDWARD_ADMIN_TOKEN=$(openssl rand -hex 32)
 
-./localhostess server &
-./localhostess worker --server http://127.0.0.1:8080 &
+./squidward server &
+./squidward worker --server http://127.0.0.1:8080 &
 
 curl -s http://127.0.0.1:8080/v1/jobs \
-  -H "Authorization: Bearer $LOCALHOSTESS_CALLER_TOKEN" \
+  -H "Authorization: Bearer $SQUIDWARD_CALLER_TOKEN" \
   -d '{"model":"haiku","prompt":"Say hello."}'
 
 curl -s "http://127.0.0.1:8080/v1/jobs/<id>?wait=30" \
-  -H "Authorization: Bearer $LOCALHOSTESS_CALLER_TOKEN"
+  -H "Authorization: Bearer $SQUIDWARD_CALLER_TOKEN"
 ```
 
 ### 관리자 웹 UI
 
-서버가 API와 다른 포트에서 제공. 기본 주소는 `http://127.0.0.1:8081`, 로그인에는 `LOCALHOSTESS_ADMIN_TOKEN` 사용.
+서버가 API와 다른 포트에서 제공. 기본 주소는 `http://127.0.0.1:8081`, 로그인에는 `SQUIDWARD_ADMIN_TOKEN` 사용.
 
 - 개요: 지금 작업이 처리되는지, 워커별 상태와 멈춘 이유, 로그인 만료, 상태별 작업 수, 최근 실패
 - 작업: 상태별 목록, 요청과 결과, 시도 이력, 토큰 수
@@ -121,7 +121,7 @@ DB 스키마의 이전 기능은 아직 없음. 스키마 버전이 다른 DB �
 
 ### 약관
 
-- **구독 로그인으로 띄운 서버를 다른 사람에게 여는 것은 금지.** Claude 구독 자격증명으로 다른 사용자의 요청을 대신 처리하는 것은 [약관](https://code.claude.com/docs/en/legal-and-compliance) 위반. 운영자 한 명이 자기 프로그램에 쓰는 것이 localhostess의 전제.
+- **구독 로그인으로 띄운 서버를 다른 사람에게 여는 것은 금지.** Claude 구독 자격증명으로 다른 사용자의 요청을 대신 처리하는 것은 [약관](https://code.claude.com/docs/en/legal-and-compliance) 위반. 운영자 한 명이 자기 프로그램에 쓰는 것이 squidward의 전제.
 - **개인 자동화의 허용 여부는 보장 불가.** 구독 한도의 전제는 일반적인 개인 사용. 약관 확인과 판단은 운영자의 몫.
 - **Claude 로그인 정보는 다루지 않음.** 읽기와 서버 전송 모두 없음. Claude Code 설치와 로그인은 운영자가 직접 할 일.
 
@@ -145,6 +145,10 @@ DB 스키마의 이전 기능은 아직 없음. 스키마 버전이 다른 DB �
 ## 문서
 
 - [DESIGN.md](DESIGN.md): 설계 결정과 이유, 버린 대안, 위험
+
+## 이름
+
+주문을 받아 주방에 넘기는 계산원에서 따온 이름. 스폰지밥의 저작권자와 관련 없는 독립 프로젝트.
 
 ## 라이선스
 

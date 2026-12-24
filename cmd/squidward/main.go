@@ -1,4 +1,4 @@
-// Command localhostess 는 server 와 worker 하위 명령.
+// Command squidward 는 server 와 worker 하위 명령.
 package main
 
 import (
@@ -16,22 +16,22 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/admin"
-	"github.com/zzzinho/local-hostess/internal/claude"
-	"github.com/zzzinho/local-hostess/internal/server"
-	"github.com/zzzinho/local-hostess/internal/store"
-	"github.com/zzzinho/local-hostess/internal/worker"
+	"github.com/zzzinho/squidward/internal/admin"
+	"github.com/zzzinho/squidward/internal/claude"
+	"github.com/zzzinho/squidward/internal/server"
+	"github.com/zzzinho/squidward/internal/store"
+	"github.com/zzzinho/squidward/internal/worker"
 )
 
 const (
-	callerTokenEnv = "LOCALHOSTESS_CALLER_TOKEN"
-	workerTokenEnv = "LOCALHOSTESS_WORKER_TOKEN"
-	adminTokenEnv  = "LOCALHOSTESS_ADMIN_TOKEN"
+	callerTokenEnv = "SQUIDWARD_CALLER_TOKEN"
+	workerTokenEnv = "SQUIDWARD_WORKER_TOKEN"
+	adminTokenEnv  = "SQUIDWARD_ADMIN_TOKEN"
 )
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "localhostess:", err)
+		fmt.Fprintln(os.Stderr, "squidward:", err)
 		os.Exit(1)
 	}
 }
@@ -48,14 +48,14 @@ func run(args []string) error {
 			return runWorker(ctx, args[1:], log)
 		}
 	}
-	return errors.New("usage: localhostess server|worker [flags]")
+	return errors.New("usage: squidward server|worker [flags]")
 }
 
 func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:8080", "listen address")
 	adminAddr := fs.String("admin-addr", "127.0.0.1:8081", "admin UI listen address, empty to disable")
-	db := fs.String("db", "localhostess.db", "SQLite database file")
+	db := fs.String("db", "squidward.db", "SQLite database file")
 	var opts store.Options
 	fs.DurationVar(&opts.Lease, "lease", 2*time.Minute, "lease duration")
 	fs.DurationVar(&opts.TTL, "ttl", 24*time.Hour, "expiry of queued jobs")

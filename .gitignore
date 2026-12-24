@@ -1,7 +1,7 @@
 .vscode/
 .DS_Store
 .audit/
-/localhostess
+/squidward
 *.db
 *.db-shm
 *.db-wal

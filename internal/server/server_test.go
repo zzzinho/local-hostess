@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/store"
+	"github.com/zzzinho/squidward/internal/store"
 )
 
 func newServer(t *testing.T) http.Handler {

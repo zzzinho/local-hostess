@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/api"
+	"github.com/zzzinho/squidward/internal/api"
 )
 
 type Verdict string

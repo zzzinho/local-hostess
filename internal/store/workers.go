@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/api"
+	"github.com/zzzinho/squidward/internal/api"
 )
 
 // WorkerTimeout 을 넘겨 접속이 없는 워커는 연결 끊김. 워커의 보고 간격과 long poll 은 30초.

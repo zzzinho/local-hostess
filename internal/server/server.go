@@ -16,8 +16,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/zzzinho/local-hostess/internal/api"
-	"github.com/zzzinho/local-hostess/internal/store"
+	"github.com/zzzinho/squidward/internal/api"
+	"github.com/zzzinho/squidward/internal/store"
 )
 
 const (

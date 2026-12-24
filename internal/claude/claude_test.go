@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/api"
-	"github.com/zzzinho/local-hostess/internal/llm"
+	"github.com/zzzinho/squidward/internal/api"
+	"github.com/zzzinho/squidward/internal/llm"
 )
 
 // 출력 표본은 Claude Code 2.1.358 의 실제 출력에서 판정에 쓰는 필드만 남긴 것. 429 와 5xx 는 직접 보지 못한 가정.

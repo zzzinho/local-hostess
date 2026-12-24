@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/api"
-	"github.com/zzzinho/local-hostess/internal/llm"
+	"github.com/zzzinho/squidward/internal/api"
+	"github.com/zzzinho/squidward/internal/llm"
 )
 
 const (
@@ -34,7 +34,7 @@ type Runner struct {
 }
 
 func (r Runner) Run(ctx context.Context, req api.JobRequest) llm.Result {
-	dir, err := os.MkdirTemp("", "localhostess-*")
+	dir, err := os.MkdirTemp("", "squidward-*")
 	if err != nil {
 		return llm.Result{Verdict: llm.Unavailable, Reason: "임시 디렉터리 생성 실패: " + err.Error()}
 	}
