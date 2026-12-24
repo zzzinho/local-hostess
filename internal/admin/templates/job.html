@@ -1,0 +1,54 @@
+{{define "main"}}
+<h1>작업 <span class="id">{{.Job.ID}}</span></h1>
+{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+<dl>
+<dt>상태</dt><dd><span class="status {{.Job.Status}}">{{.Job.Label}}</span></dd>
+{{if .Job.Reason}}<dt>이유</dt><dd class="reason">{{.Job.Reason}}</dd>{{end}}
+<dt>모델</dt><dd class="reason">{{.Job.Model}}</dd>
+<dt>등록</dt><dd>{{template "time" .Job.Created}}</dd>
+{{if .Job.Finished.Exact}}<dt>종료</dt><dd>{{template "time" .Job.Finished}}</dd>{{end}}
+{{if .Expires.Exact}}<dt>만료</dt><dd>{{template "time" .Expires}}</dd>{{end}}
+<dt>걸린 시간</dt><dd class="num">{{.Job.Elapsed}}</dd>
+<dt>차감 횟수</dt><dd class="num">{{.Job.Attempts}}</dd>
+<dt>토큰 합계</dt><dd class="num">입력 {{.InputTokens}}, 출력 {{.OutputTokens}}</dd>
+</dl>
+{{if .CanCancel}}<form method="post" action="/jobs/{{.Job.ID}}/cancel"><button>작업 취소</button></form>{{end}}
+{{if .CanRetry}}<form method="post" action="/jobs/{{.Job.ID}}/retry"><button class="primary">다시 실행</button></form>{{end}}
+
+{{$id := .Job.ID}}
+{{if .Response}}
+<h2>결과</h2>
+{{range .Response}}{{template "block" .}}{{if .Truncated}}<p><a href="/jobs/{{$id}}/raw/{{.Name}}">{{.Name}} 전체 보기 ({{.Size}}자)</a></p>{{end}}{{end}}
+{{end}}
+
+<h2>시도 이력</h2>
+{{if .History}}
+<table class="stack">
+<thead><tr><th class="num">회차</th><th>워커</th><th>결과</th><th>시작</th><th>끝</th><th class="num">걸린 시간</th><th class="num">입력 토큰</th><th class="num">출력 토큰</th><th>이유</th></tr></thead>
+<tbody>
+{{range .History}}
+<tr>
+<td data-label="회차" class="num">{{.Number}}</td>
+<td data-label="워커">{{if .Worker}}{{.Worker}}{{else}}<span class="muted">알 수 없음</span>{{end}}</td>
+<td data-label="결과"><span class="status {{.Level}}">{{.Kind}}</span></td>
+<td data-label="시작" class="nowrap">{{template "time" .Started}}</td>
+<td data-label="끝" class="nowrap">{{template "time" .Ended}}</td>
+<td data-label="걸린 시간" class="num nowrap">{{.Elapsed}}</td>
+<td data-label="입력 토큰" class="num">{{.InputTokens}}</td>
+<td data-label="출력 토큰" class="num">{{.OutputTokens}}</td>
+<td data-label="이유" class="reason">{{.Reason}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+{{else}}<p class="muted">시도 없음</p>{{end}}
+
+<h2>요청</h2>
+{{range .Request}}{{template "block" .}}{{if .Truncated}}<p><a href="/jobs/{{$id}}/raw/{{.Name}}">{{.Name}} 전체 보기 ({{.Size}}자)</a></p>{{end}}{{end}}
+{{end}}
+
+{{define "block"}}
+<h3>{{.Name}}{{if .Truncated}} <span class="muted">(앞부분만 표시)</span>{{end}}</h3>
+<pre>
+{{.Preview}}</pre>
+{{end}}

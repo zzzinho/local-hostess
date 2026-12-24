@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zzzinho/local-hostess/internal/admin"
 	"github.com/zzzinho/local-hostess/internal/claude"
 	"github.com/zzzinho/local-hostess/internal/server"
 	"github.com/zzzinho/local-hostess/internal/store"
@@ -25,6 +26,7 @@ import (
 const (
 	callerTokenEnv = "LOCALHOSTESS_CALLER_TOKEN"
 	workerTokenEnv = "LOCALHOSTESS_WORKER_TOKEN"
+	adminTokenEnv  = "LOCALHOSTESS_ADMIN_TOKEN"
 )
 
 func main() {
@@ -52,6 +54,7 @@ func run(args []string) error {
 func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:8080", "listen address")
+	adminAddr := fs.String("admin-addr", "127.0.0.1:8081", "admin UI listen address, empty to disable")
 	db := fs.String("db", "localhostess.db", "SQLite database file")
 	var opts store.Options
 	fs.DurationVar(&opts.Lease, "lease", 2*time.Minute, "lease duration")
@@ -65,6 +68,10 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 	if cfg.CallerToken == "" || cfg.WorkerToken == "" {
 		return fmt.Errorf("%s and %s must be set", callerTokenEnv, workerTokenEnv)
 	}
+	adminCfg := admin.Config{Token: os.Getenv(adminTokenEnv), CallerToken: cfg.CallerToken, WorkerToken: cfg.WorkerToken}
+	if *adminAddr != "" && adminCfg.Token == "" {
+		return fmt.Errorf("%s must be set, or disable the admin UI with --admin-addr=\"\"", adminTokenEnv)
+	}
 	st, err := store.Open(*db, opts)
 	if err != nil {
 		return err
@@ -74,21 +81,48 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", *addr)
-	if err != nil {
-		return err
+	listeners := []listener{{"listening", *addr, handler}}
+	if *adminAddr != "" {
+		ui, err := admin.New(st, adminCfg, log)
+		if err != nil {
+			return err
+		}
+		listeners = append(listeners, listener{"admin listening", *adminAddr, ui})
 	}
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       time.Minute,
-		IdleTimeout:       2 * time.Minute,
-		// 종료 신호에 long poll 도 함께 종료.
-		BaseContext: func(net.Listener) context.Context { return ctx },
+	return serve(ctx, log, listeners)
+}
+
+type listener struct {
+	message string
+	addr    string
+	handler http.Handler
+}
+
+// serve 는 모든 listener 를 연 뒤 ctx 가 끝나거나 하나가 실패할 때까지 제공.
+func serve(ctx context.Context, log *slog.Logger, listeners []listener) error {
+	var servers []*http.Server
+	var opened []net.Listener
+	for _, l := range listeners {
+		ln, err := net.Listen("tcp", l.addr)
+		if err != nil {
+			return err
+		}
+		defer ln.Close()
+		opened = append(opened, ln)
+		servers = append(servers, &http.Server{
+			Handler:           l.handler,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       time.Minute,
+			IdleTimeout:       2 * time.Minute,
+			// 종료 신호에 long poll 도 함께 종료.
+			BaseContext: func(net.Listener) context.Context { return ctx },
+		})
 	}
-	log.Info("listening", "addr", ln.Addr().String())
-	errc := make(chan error, 1)
-	go func() { errc <- srv.Serve(ln) }()
+	errc := make(chan error, len(servers))
+	for i, srv := range servers {
+		log.Info(listeners[i].message, "addr", opened[i].Addr().String())
+		go func() { errc <- srv.Serve(opened[i]) }()
+	}
 	select {
 	case err := <-errc:
 		return err
@@ -96,7 +130,11 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 	}
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return srv.Shutdown(shutdown)
+	var failed []error
+	for _, srv := range servers {
+		failed = append(failed, srv.Shutdown(shutdown))
+	}
+	return errors.Join(failed...)
 }
 
 func runWorker(ctx context.Context, args []string, log *slog.Logger) error {

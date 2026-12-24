@@ -1,0 +1,14 @@
+{{define "main"}}
+<h1>작업</h1>
+<ul class="counts">
+{{range .Filters}}
+<li><a href="/jobs{{if .Status}}?status={{.Status}}{{end}}"{{if .Active}} aria-current="page"{{end}}>{{.Label}}</a></li>
+{{end}}
+</ul>
+{{if .Jobs}}{{template "jobtable" .Jobs}}{{else}}<p class="muted">해당하는 작업 없음</p>{{end}}
+<p class="pager">
+{{if .Prev}}<a href="/jobs?status={{.Status}}&page={{.Prev}}">이전</a>{{end}}
+<span class="muted">{{.Page}}쪽</span>
+{{if .Next}}<a href="/jobs?status={{.Status}}&page={{.Next}}">다음</a>{{end}}
+</p>
+{{end}}

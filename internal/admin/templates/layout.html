@@ -1,0 +1,50 @@
+{{define "layout"}}<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}} · localhostess</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+{{if .SignedIn}}<script src="/static/refresh.js" defer></script>{{end}}
+</head>
+<body>
+<header>
+<strong>localhostess</strong>
+{{if .SignedIn}}
+<nav>
+<a href="/"{{if eq .Nav "overview"}} aria-current="page"{{end}}>개요</a>
+<a href="/jobs"{{if eq .Nav "jobs"}} aria-current="page"{{end}}>작업</a>
+</nav>
+<form method="post" action="/logout"><button>로그아웃</button></form>
+{{end}}
+</header>
+<p id="stale" role="status" hidden>서버 응답 없음. 아래는 갱신이 멈춘 낡은 화면</p>
+<main{{if .Refresh}} data-refresh{{end}}>
+{{template "main" .Data}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "time"}}{{if .Exact}}<time datetime="{{.ISO}}" title="{{.Exact}}">{{.Relative}}</time>{{else}}<span class="muted">-</span>{{end}}{{end}}
+
+{{define "jobtable"}}
+<table class="stack">
+<thead><tr><th>ID</th><th>상태</th><th>모델</th><th class="num">차감</th><th>등록</th><th class="num" title="등록 또는 다시 실행부터 종료까지">걸린 시간</th><th>실패 이유</th></tr></thead>
+<tbody>
+{{range .}}
+<tr data-key="{{.ID}}">
+<td data-label="ID"><a class="id" href="/jobs/{{.ID}}">{{.ID}}</a></td>
+<td data-label="상태"><span class="status {{.Status}}">{{.Label}}</span></td>
+<td data-label="모델">{{.Model}}</td>
+<td data-label="차감" class="num">{{.Attempts}}</td>
+<td data-label="등록" class="nowrap">{{template "time" .Created}}</td>
+<td data-label="걸린 시간" class="num nowrap">{{.Elapsed}}</td>
+<td data-label="실패 이유" class="reason">{{if eq .Status "failed"}}{{.Reason}}{{end}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+{{end}}
