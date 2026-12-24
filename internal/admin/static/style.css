@@ -71,6 +71,6 @@ button.primary { background: var(--link); border-color: var(--link); color: var(
 	.jobs td { display: block; }
 	.jobs td:empty { display: none; }
 	.jobs td::before { content: attr(data-label) " "; }
-	.jobs td:nth-child(-n+3)::before, .jobs .reason::before { content: none; }
+	.jobs td:nth-child(-n+4)::before, .jobs .reason::before { content: none; }
 	.jobs td:first-child, .jobs .reason { flex-basis: 100%; }
 }
