@@ -2,9 +2,12 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,5 +104,55 @@ func TestRun(t *testing.T) {
 				t.Errorf("job = (%s, %q), want (%s, %q)", job.Status, job.Reason, tt.status, tt.reason)
 			}
 		})
+	}
+}
+
+func TestHeartbeatSurvivesStalledRequest(t *testing.T) {
+	var claims, beats atomic.Int32
+	second := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/worker/claim", func(rw http.ResponseWriter, _ *http.Request) {
+		if claims.Add(1) > 1 {
+			rw.WriteHeader(http.StatusNoContent)
+			return
+		}
+		json.NewEncoder(rw).Encode(api.Claim{ID: "j", LeaseToken: "l"})
+	})
+	mux.HandleFunc("POST /v1/worker/jobs/j/heartbeat", func(rw http.ResponseWriter, r *http.Request) {
+		// 본문을 읽어야 클라이언트의 연결 종료가 감지됨.
+		var hb api.Heartbeat
+		json.NewDecoder(r.Body).Decode(&hb)
+		switch beats.Add(1) {
+		case 1:
+			<-r.Context().Done()
+		case 2:
+			close(second)
+		}
+		rw.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("POST /v1/worker/jobs/j/finish", func(rw http.ResponseWriter, _ *http.Request) {
+		rw.WriteHeader(http.StatusNoContent)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	runner := runnerFunc(func(context.Context) llm.Result {
+		defer stop()
+		select {
+		case <-second:
+		case <-time.After(5 * time.Second):
+			t.Error("첫 요청이 멈춘 뒤 다음 하트비트 없음")
+		}
+		return llm.Result{Verdict: llm.Succeeded}
+	})
+	w, err := New(Config{Server: srv.URL, Token: "w", Heartbeat: 50 * time.Millisecond, Timeout: time.Minute, RateLimitRest: time.Hour},
+		runner, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Run(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

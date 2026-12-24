@@ -142,7 +142,10 @@ func (w *Worker) heartbeat(ctx context.Context, claim *api.Claim, cancelRun cont
 			return
 		case <-ticker.C:
 		}
-		_, err := w.post(ctx, "/v1/worker/jobs/"+claim.ID+"/heartbeat", api.Heartbeat{LeaseToken: claim.LeaseToken}, nil)
+		// 멈춘 요청 하나가 다음 하트비트를 막아 임대를 잃지 않도록 간격만큼만 대기.
+		reqCtx, cancel := context.WithTimeout(ctx, w.cfg.Heartbeat)
+		_, err := w.post(reqCtx, "/v1/worker/jobs/"+claim.ID+"/heartbeat", api.Heartbeat{LeaseToken: claim.LeaseToken}, nil)
+		cancel()
 		if errors.Is(err, errLeaseLost) {
 			cancelRun(errLeaseLost)
 			return
