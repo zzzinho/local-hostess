@@ -59,7 +59,7 @@ func BenchmarkClaim(b *testing.B) {
 			seed(b, s, size.done, size.queued, size.callers)
 			ctx := context.Background()
 			for b.Loop() {
-				claim, _, err := s.Claim(ctx, api.TargetWorker, "")
+				claim, _, err := s.Claim(ctx, api.TargetWorker, "", "")
 				if err != nil || claim == nil {
 					b.Fatal(claim, err)
 				}

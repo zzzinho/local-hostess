@@ -214,6 +214,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "target must be worker or session")
 		return
 	}
+	only := api.Caller(r.URL.Query().Get("caller"))
 	var claim *api.Claim
 	var state store.State
 	err := poll(r, func() (bool, error) {
@@ -222,7 +223,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 			return true, nil
 		}
 		var err error
-		claim, state, err = s.store.Claim(r.Context(), target, r.Header.Get(api.WorkerHeader))
+		claim, state, err = s.store.Claim(r.Context(), target, only, r.Header.Get(api.WorkerHeader))
 		return claim != nil, err
 	})
 	if err != nil {
@@ -230,7 +231,18 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if claim == nil {
-		w.WriteHeader(http.StatusNoContent)
+		var waiting []api.CallerBacklog
+		if only != "" {
+			if waiting, err = s.store.Waiting(r.Context(), target); err != nil {
+				s.fail(w, err)
+				return
+			}
+		}
+		if len(waiting) == 0 {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		writeJSON(w, http.StatusOK, api.ClaimMiss{Waiting: waiting})
 		return
 	}
 	s.log.Info("job claimed", "job", claim.ID, "caller", state.Caller, "target", state.Target, "model", state.Model, "attempts", state.Attempts)

@@ -289,14 +289,19 @@ const nextJobRow = `
 	ORDER BY COALESCE(t.seq, 0), j.created_at, j.rowid LIMIT 1`
 
 // Claim 은 target 의 queued 작업 하나를 임대. 없으면 nil.
-// 호출자를 번갈아 배정. 마지막 배정이 가장 오래된 호출자(없으면 먼저)의 등록 순서상 첫 작업.
-func (s *Store) Claim(ctx context.Context, target api.Target, workerID string) (*api.Claim, State, error) {
+// only 가 비면 호출자를 번갈아 배정. 마지막 배정이 가장 오래된 호출자(없으면 먼저)의 등록 순서상 첫 작업.
+func (s *Store) Claim(ctx context.Context, target api.Target, only api.Caller, workerID string) (*api.Claim, State, error) {
 	var claim *api.Claim
 	var state State
 	err := s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
 		c := api.Claim{LeaseToken: rand.Text()}
 		var row int64
-		err := tx.QueryRowContext(ctx, nextJobRow, target).Scan(&row)
+		query, args := nextJobRow, []any{target}
+		if only != "" {
+			query, args = `SELECT rowid FROM jobs WHERE status = 'queued' AND target = ? AND caller = ? ORDER BY created_at, rowid LIMIT 1`,
+				append(args, only)
+		}
+		err := tx.QueryRowContext(ctx, query, args...).Scan(&row)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -332,6 +337,28 @@ func (s *Store) Claim(ctx context.Context, target api.Target, workerID string) (
 		return nil, State{}, err
 	}
 	return claim, state, nil
+}
+
+// Waiting 은 target 의 대기 작업이 있는 호출자와 그 수. 이름순.
+func (s *Store) Waiting(ctx context.Context, target api.Target) ([]api.CallerBacklog, error) {
+	var waiting []api.CallerBacklog
+	err := s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
+		rows, err := tx.QueryContext(ctx,
+			`SELECT caller, count(*) FROM jobs WHERE status = 'queued' AND target = ? GROUP BY caller ORDER BY caller`, target)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var b api.CallerBacklog
+			if err := rows.Scan(&b.Caller, &b.Count); err != nil {
+				return err
+			}
+			waiting = append(waiting, b)
+		}
+		return rows.Err()
+	})
+	return waiting, err
 }
 
 func (s *Store) Heartbeat(ctx context.Context, id, token string) error {

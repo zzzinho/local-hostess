@@ -54,6 +54,17 @@ type Claim struct {
 	Request    JobRequest `json:"request"`
 }
 
+// CallerBacklog 는 호출자 하나의 대기 작업 수.
+type CallerBacklog struct {
+	Caller Caller `json:"caller"`
+	Count  int    `json:"count"`
+}
+
+// ClaimMiss 는 호출자를 지정한 claim 에 그 호출자의 작업이 없고 다른 대기 작업은 있을 때의 200 응답.
+type ClaimMiss struct {
+	Waiting []CallerBacklog `json:"waiting"`
+}
+
 type Heartbeat struct {
 	LeaseToken string `json:"lease_token"`
 }

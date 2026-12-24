@@ -41,7 +41,7 @@ func newHarness(t *testing.T) *harness {
 type step func(*harness)
 
 func claim(h *harness) {
-	c, _, err := h.s.Claim(context.Background(), api.TargetWorker, "")
+	c, _, err := h.s.Claim(context.Background(), api.TargetWorker, "", "")
 	if err != nil || c == nil {
 		h.t.Fatalf("claim: %v, %v", c, err)
 	}
@@ -49,7 +49,7 @@ func claim(h *harness) {
 }
 
 func noClaim(h *harness) {
-	c, _, err := h.s.Claim(context.Background(), api.TargetWorker, "")
+	c, _, err := h.s.Claim(context.Background(), api.TargetWorker, "", "")
 	if err != nil || c != nil {
 		h.t.Fatalf("expected nothing to claim: %v, %v", c, err)
 	}
@@ -186,7 +186,7 @@ func TestClaimByTarget(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			c, _, err := h.s.Claim(context.Background(), tt.claim, "")
+			c, _, err := h.s.Claim(context.Background(), tt.claim, "", "")
 			if err != nil {
 				t.Fatal(err)
 			}

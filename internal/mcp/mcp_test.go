@@ -259,7 +259,7 @@ func wait(d time.Duration) step    { return func(*harness) { time.Sleep(d) } }
 // reassign 은 임대가 끝난 작업을 다른 세션이 가져간 상황.
 func reassign(h *harness) {
 	advance(2 * lease)(h)
-	if c, _, err := h.st.Claim(context.Background(), api.TargetSession, ""); err != nil || c == nil {
+	if c, _, err := h.st.Claim(context.Background(), api.TargetSession, "", ""); err != nil || c == nil {
 		h.t.Fatalf("reassign: %v %v", c, err)
 	}
 }
@@ -436,26 +436,97 @@ func TestConnectionProblems(t *testing.T) {
 	}
 }
 
-// 대상을 모르는 옛 서버는 세션의 claim 에도 worker 작업을 내줌.
-func TestServerWithoutTargets(t *testing.T) {
-	var finished api.Finish
-	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/claim") {
-			json.NewEncoder(w).Encode(api.Claim{ID: "j", LeaseToken: "l", Request: api.JobRequest{Model: "m", Prompt: "worker-prompt"}})
-			return
+// nextWithout 은 next_job 성공 결과에 want 는 있고 absent 는 없음.
+func nextWithout(args, absent string, want ...string) step {
+	return func(h *harness) {
+		h.t.Helper()
+		text, isError := h.tool(nextJob, args)
+		if isError || strings.Contains(text, absent) {
+			h.t.Errorf("isError = %v, unexpected %q in %s", isError, absent, text)
 		}
-		json.NewDecoder(r.Body).Decode(&finished)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer old.Close()
-	h := newHarness(t, options{connect: func(string) (string, string, error) { return old.URL, "worker", nil }})
-	h.connectClaude()
-	text, isError := h.tool(nextJob, "")
-	if !isError || !strings.Contains(text, "업그레이드") || strings.Contains(text, "worker-prompt") {
-		t.Errorf("got %v %q", isError, text)
+		for _, w := range want {
+			if !strings.Contains(text, w) {
+				h.t.Errorf("missing %q in %s", w, text)
+			}
+		}
 	}
-	if finished.Outcome.Kind != api.WorkerError {
-		t.Errorf("outcome = %+v", finished.Outcome)
+}
+
+func TestNextJobByCaller(t *testing.T) {
+	tests := []struct {
+		name   string
+		queued []api.Caller
+		steps  []step
+	}{
+		{"지정이 없으면 안내에 호출자 이름", []api.Caller{"blog"}, []step{
+			ok(nextJob, "", "호출자: blog\n", "from-blog"),
+		}},
+		{"caller 를 지정하면 그 호출자의 작업", []api.Caller{"blog", "report"}, []step{
+			nextWithout(`{"caller":"report"}`, "from-blog", "호출자: report\n", "from-report"),
+		}},
+		{"지정한 호출자의 작업이 없으면 대기 중인 호출자와 건수", []api.Caller{"blog", "report", "report"}, []step{
+			nextWithout(`{"caller":"other"}`, "from-", `"other" 의 대기 session 작업 없음`, "blog 1건, report 2건"),
+			fails(releaseJob, "", "next_job 먼저"),
+		}},
+		{"대기 작업이 전혀 없으면 지정해도 없음 안내", nil, []step{
+			ok(nextJob, `{"caller":"blog"}`, "대기 중인 session 작업 없음"),
+		}},
+		{"가진 작업이 있으면 다른 caller 를 지정해도 그 작업", []api.Caller{"blog", "report"}, []step{
+			ok(nextJob, ""), nextWithout(`{"caller":"report"}`, "from-report", "뒤에 가져오기", "from-blog"),
+		}},
+		{"문자열이 아닌 caller 는 거절", []api.Caller{"blog"}, []step{
+			fails(nextJob, `{"caller":1}`, "문자열"),
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t, options{})
+			for _, caller := range tt.queued {
+				req := api.JobRequest{Target: api.TargetSession, Prompt: "from-" + string(caller)}
+				if _, err := h.st.Create(context.Background(), caller, req, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h.connectClaude()
+			for _, s := range tt.steps {
+				s(h)
+			}
+		})
+	}
+}
+
+// 대상이나 호출자 지정을 모르는 옛 서버는 요청과 다른 작업을 내줌.
+func TestOldServer(t *testing.T) {
+	tests := []struct {
+		name string
+		args string
+		req  api.JobRequest
+	}{
+		{"대상을 모르는 서버의 worker 작업은 반납", "", api.JobRequest{Model: "m", Prompt: "other-prompt"}},
+		{"호출자 지정을 모르는 서버의 작업은 반납", `{"caller":"report"}`, api.JobRequest{Target: api.TargetSession, Prompt: "other-prompt"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var finished api.Finish
+			old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/claim") {
+					json.NewEncoder(w).Encode(api.Claim{ID: "j", LeaseToken: "l", Request: tt.req})
+					return
+				}
+				json.NewDecoder(r.Body).Decode(&finished)
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer old.Close()
+			h := newHarness(t, options{connect: func(string) (string, string, error) { return old.URL, "worker", nil }})
+			h.connectClaude()
+			text, isError := h.tool(nextJob, tt.args)
+			if !isError || !strings.Contains(text, "업그레이드") || strings.Contains(text, "other-prompt") {
+				t.Errorf("got %v %q", isError, text)
+			}
+			if finished.Outcome.Kind != api.WorkerError {
+				t.Errorf("outcome = %+v", finished.Outcome)
+			}
+		})
 	}
 }
 

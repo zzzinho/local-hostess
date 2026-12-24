@@ -41,7 +41,7 @@ func take(target api.Target, names ...string) op {
 	return func(q *queue) {
 		q.t.Helper()
 		for _, want := range names {
-			claim, _, err := q.s.Claim(context.Background(), target, "")
+			claim, _, err := q.s.Claim(context.Background(), target, "", "")
 			if err != nil {
 				q.t.Fatal(err)
 			}
@@ -53,6 +53,24 @@ func take(target api.Target, names ...string) op {
 			if got != want {
 				q.t.Fatalf("claimed %q, want %q", got, want)
 			}
+		}
+	}
+}
+
+// takeFrom 은 호출자를 지정한 배정.
+func takeFrom(caller api.Caller, name string) op {
+	return func(q *queue) {
+		q.t.Helper()
+		claim, _, err := q.s.Claim(context.Background(), api.TargetWorker, caller, "")
+		if err != nil {
+			q.t.Fatal(err)
+		}
+		got := ""
+		if claim != nil {
+			got = claim.Request.Prompt
+		}
+		if got != name {
+			q.t.Fatalf("claimed %q from %s, want %q", got, caller, name)
 		}
 	}
 }
@@ -97,6 +115,12 @@ func TestClaimTakesTurnsAmongCallers(t *testing.T) {
 		{"일시 오류로 재시도하는 작업도 같은 규칙", []op{
 			add(blog, w, "b1", "b2"), add(report, w, "r1", "r2"), take(w, "b1", "r1"), giveBack("b1", api.TransientError),
 			take(w, "b1", "r2", "b2"),
+		}},
+		{"호출자를 지정하면 그 호출자의 작업만, 없으면 빈손", []op{
+			add(blog, w, "b1"), add(report, w, "r1", "r2"), takeFrom(report, "r1"), takeFrom("c", ""),
+		}},
+		{"지정한 배정도 차례에 반영", []op{
+			add(blog, w, "b1"), add(report, w, "r1", "r2"), takeFrom(report, "r1"), take(w, "b1", "r2"),
 		}},
 		{"worker 배정은 session 의 차례를 바꾸지 않음", []op{
 			add(blog, w, "bw"), add(blog, sess, "bs"), add(report, sess, "rs"),
