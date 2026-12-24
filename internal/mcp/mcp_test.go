@@ -52,6 +52,8 @@ type harness struct {
 	skew atomic.Int64
 	// down 이면 모든 요청이 502.
 	down atomic.Bool
+	// rotated 이면 서버의 워커 토큰이 "worker2" 로 바뀐 상황.
+	rotated atomic.Bool
 
 	in     *io.PipeWriter
 	out    *bufio.Reader
@@ -80,7 +82,13 @@ func newHarness(t *testing.T, o options) *harness {
 		o.heartbeat = time.Hour
 	}
 	if o.connect == nil {
-		o.connect = func(url string) (string, string, error) { return url, "worker", nil }
+		// 서버의 토큰을 바꾼 뒤 setup 을 다시 한 것처럼 새 값.
+		o.connect = func(url string) (string, string, error) {
+			if h.rotated.Load() {
+				return url, "worker2", nil
+			}
+			return url, "worker", nil
+		}
 	}
 	st, err := store.Open(filepath.Join(t.TempDir(), "jobs.db"), store.Options{
 		Lease: o.lease, TTL: time.Hour, MaxAttempts: 3,
@@ -100,6 +108,13 @@ func newHarness(t *testing.T, o options) *harness {
 		if h.down.Load() {
 			w.WriteHeader(http.StatusBadGateway)
 			return
+		}
+		if h.rotated.Load() {
+			token := "stale"
+			if r.Header.Get("Authorization") == "Bearer worker2" {
+				token = "worker"
+			}
+			r.Header.Set("Authorization", "Bearer "+token)
 		}
 		handler.ServeHTTP(w, r)
 	}))
@@ -238,6 +253,7 @@ func expect(name, args string, wantError bool, want []string) step {
 
 func advance(d time.Duration) step { return func(h *harness) { h.skew.Add(int64(d)) } }
 func down(v bool) step             { return func(h *harness) { h.down.Store(v) } }
+func rotate(h *harness)            { h.rotated.Store(true) }
 func wait(d time.Duration) step    { return func(*harness) { time.Sleep(d) } }
 
 // reassign 은 임대가 끝난 작업을 다른 세션이 가져간 상황.
@@ -284,6 +300,9 @@ func TestTools(t *testing.T) {
 		{"가져온 작업이 없는 release_job 은 거절", api.TargetSession, []step{fails(releaseJob, "", "next_job 먼저")}, api.Queued, "", 0},
 		{"서버에 닿지 않으면 작업을 가진 채 finish_job 재시도", api.TargetSession, []step{
 			ok(nextJob, ""), down(true), fails(finishJob, sent, "계속 보유"), down(false), ok(finishJob, sent),
+		}, api.Succeeded, "", 0},
+		{"작업 중에 바꾼 토큰은 다시 연결 없이 finish_job 에 반영", api.TargetSession, []step{
+			ok(nextJob, ""), rotate, ok(finishJob, sent),
 		}, api.Succeeded, "", 0},
 		{"임대를 잃은 뒤의 finish_job 은 전송하지 않고 알림", api.TargetSession, []step{
 			ok(nextJob, ""), reassign, fails(finishJob, sent, "임대를 잃음", "전송되지 않음"), fails(finishJob, sent, "가져온 작업 없음"),

@@ -126,13 +126,21 @@ func (s *session) render() string {
 		s.held.claim.ID, mark, s.held.claimedAt.Add(s.cfg.MaxHold).Format("15:04"), mark, s.held.claim.Request.Prompt, mark)
 }
 
+// post 는 가진 작업의 API 호출. 그 사이 setup 을 다시 했으면 새 토큰 사용.
+func (s *session) post(ctx context.Context, action string, body any) (int, error) {
+	h := s.held
+	if server, token, err := s.cfg.Connect(); err == nil && server == h.client.Server {
+		h.client.Token = token
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	return h.client.Post(ctx, "/v1/worker/jobs/"+h.claim.ID+"/"+action, body, nil)
+}
+
 // report 는 가진 작업의 결과를 보냄. 서버에 닿지 않으면 작업을 계속 가짐.
 func (s *session) report(ctx context.Context, outcome api.Outcome) error {
 	h := s.held
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	code, err := h.client.Post(ctx, "/v1/worker/jobs/"+h.claim.ID+"/finish",
-		api.Finish{LeaseToken: h.claim.LeaseToken, Outcome: outcome}, nil)
+	code, err := s.post(ctx, "finish", api.Finish{LeaseToken: h.claim.LeaseToken, Outcome: outcome})
 	switch {
 	case errors.Is(err, workerapi.ErrLeaseLost):
 		s.held = nil
@@ -189,9 +197,7 @@ func (s *session) tick(ctx context.Context) {
 	if h == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	defer cancel()
-	_, err := h.client.Post(ctx, "/v1/worker/jobs/"+h.claim.ID+"/heartbeat", api.Heartbeat{LeaseToken: h.claim.LeaseToken}, nil)
+	_, err := s.post(ctx, "heartbeat", api.Heartbeat{LeaseToken: h.claim.LeaseToken})
 	switch {
 	case errors.Is(err, workerapi.ErrLeaseLost):
 		s.held = nil

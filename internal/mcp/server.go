@@ -35,7 +35,7 @@ var protocolVersions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-
 type Config struct {
 	In  io.Reader
 	Out io.Writer
-	// Connect 는 작업을 가져올 때마다 읽는 서버 주소와 워커 토큰. 오류 문구는 도구 결과에 그대로 표시.
+	// Connect 는 서버 요청 때마다 읽는 서버 주소와 워커 토큰. 오류 문구는 도구 결과에 그대로 표시.
 	Connect func() (server, token string, err error)
 	// MaxHold 를 넘겨 가진 작업은 반납.
 	MaxHold   time.Duration
