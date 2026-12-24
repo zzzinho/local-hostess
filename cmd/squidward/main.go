@@ -1,4 +1,4 @@
-// Command squidward 는 server 와 worker 하위 명령.
+// Command squidward 는 server, worker, mcp 하위 명령.
 package main
 
 import (
@@ -49,9 +49,15 @@ func run(args []string) error {
 				return err
 			}
 			return cli.Command(ctx, args[1:])
+		case "mcp":
+			cli, err := workerctl.New()
+			if err != nil {
+				return err
+			}
+			return cli.MCP(ctx, args[1:])
 		}
 	}
-	return errors.New("usage: squidward server [flags] | squidward worker <command>")
+	return errors.New("usage: squidward server [flags] | squidward worker <command> | squidward mcp [flags]")
 }
 
 func runServer(ctx context.Context, args []string, log *slog.Logger) error {
