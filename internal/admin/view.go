@@ -21,6 +21,8 @@ var statusLabels = map[api.Status]string{
 	api.Queued: "대기", api.Running: "실행 중", api.Succeeded: "성공", api.Failed: "실패",
 }
 
+var targetLabels = map[api.Target]string{api.TargetWorker: "워커", api.TargetSession: "세션"}
+
 var kindLabels = map[api.OutcomeKind]string{
 	"": "실행 중", api.Success: "성공", api.TaskError: "요청 오류", api.TransientError: "일시 오류",
 	api.WorkerError: "작업 반납", store.LeaseExpired: "임대 만료",
@@ -131,9 +133,9 @@ func headline(workers []workerRow) (text, level string) {
 }
 
 type jobRow struct {
-	ID, Model, Status, Label, Reason, Elapsed string
-	Attempts                                  int
-	Created, Finished                         stamp
+	ID, Target, Model, Status, Label, Reason, Elapsed string
+	Attempts                                          int
+	Created, Finished                                 stamp
 }
 
 func jobOf(j store.JobSummary, now time.Time) jobRow {
@@ -142,7 +144,7 @@ func jobOf(j store.JobSummary, now time.Time) jobRow {
 		end = now
 	}
 	return jobRow{
-		ID: j.ID, Model: j.Model, Status: string(j.Status), Label: statusLabels[j.Status], Reason: j.Reason,
+		ID: j.ID, Target: targetLabels[j.Target], Model: j.Model, Status: string(j.Status), Label: statusLabels[j.Status], Reason: j.Reason,
 		Attempts: j.Attempts, Elapsed: span(end.Sub(j.QueuedAt)),
 		Created: stampOf(j.CreatedAt, now), Finished: stampOf(j.FinishedAt, now),
 	}
@@ -164,11 +166,19 @@ type statusCount struct {
 
 type overviewPage struct {
 	Headline, Level string
-	// Waiting 은 대기 작업이 없으면 빈 문자열.
-	Waiting      string
-	Workers      []workerRow
-	Counts       []statusCount
-	RecentFailed []jobRow
+	// Waiting 은 워커 대상, SessionWaiting 은 작업 세션 대상. 대기 작업이 없으면 빈 문자열.
+	Waiting, SessionWaiting string
+	Workers                 []workerRow
+	Counts                  []statusCount
+	RecentFailed            []jobRow
+}
+
+// waiting 은 대기 작업이 없으면 빈 문자열.
+func waiting(b store.Backlog, now time.Time) string {
+	if b.Count == 0 {
+		return ""
+	}
+	return fmt.Sprintf("대기 작업 %d개, 가장 오래된 것 %s", b.Count, span(now.Sub(b.Oldest)))
 }
 
 func overviewOf(o store.Overview, now time.Time) overviewPage {
@@ -177,9 +187,8 @@ func overviewOf(o store.Overview, now time.Time) overviewPage {
 		p.Workers = append(p.Workers, workerOf(w, now))
 	}
 	p.Headline, p.Level = headline(p.Workers)
-	if n := o.Counts[api.Queued]; n > 0 {
-		p.Waiting = fmt.Sprintf("대기 작업 %d개, 가장 오래된 것 %s", n, span(now.Sub(o.OldestQueued)))
-	}
+	p.Waiting = waiting(o.Queued[api.TargetWorker], now)
+	p.SessionWaiting = waiting(o.Queued[api.TargetSession], now)
 	for _, s := range []api.Status{api.Queued, api.Running, api.Succeeded, api.Failed} {
 		p.Counts = append(p.Counts, statusCount{Status: string(s), Label: statusLabels[s], Count: o.Counts[s]})
 	}
@@ -292,8 +301,13 @@ func detailOf(d store.JobDetail, now time.Time) detailPage {
 		case api.WorkerError:
 			level = "warn"
 		}
+		// 세션은 워커로 보고하지 않아 이름이 없음. 대상이 섞이지 않으므로 작업의 대상으로 판단.
+		name := a.WorkerName
+		if d.Target == api.TargetSession {
+			name = targetLabels[api.TargetSession]
+		}
 		p.History = append(p.History, attemptRow{
-			Number: i + 1, Worker: a.WorkerName, Kind: kindLabels[a.Kind], Level: level, Reason: a.Reason,
+			Number: i + 1, Worker: name, Kind: kindLabels[a.Kind], Level: level, Reason: a.Reason,
 			Elapsed: span(end.Sub(a.StartedAt)), Started: stampOf(a.StartedAt, now), Ended: stampOf(a.EndedAt, now),
 			InputTokens: a.InputTokens, OutputTokens: a.OutputTokens,
 		})

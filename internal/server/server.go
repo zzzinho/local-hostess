@@ -1,8 +1,9 @@
-// Package server 는 호출자 API 와 워커 API.
+// Package server 는 호출자 API 와 워커 API. 작업 세션도 워커 API 를 사용.
 package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -131,14 +132,24 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.log.Info("job accepted", "job", id, "model", req.Model)
+	s.log.Info("job accepted", "job", id, "target", cmp.Or(req.Target, api.TargetWorker), "model", req.Model)
 	writeJSON(w, http.StatusAccepted, api.Created{ID: id})
 }
 
 func invalid(req api.JobRequest, key string) string {
+	switch req.Target {
+	case "", api.TargetWorker:
+		if req.Model == "" || len(req.Model) > 200 || strings.ContainsFunc(req.Model, unicode.IsControl) {
+			return "model is required, at most 200 bytes, without control characters"
+		}
+	case api.TargetSession:
+		if req.Model != "" || req.System != "" || len(req.JSONSchema) > 0 {
+			return "target session accepts prompt only: model, system and json_schema cannot be honored by an already running session"
+		}
+	default:
+		return "target must be worker or session"
+	}
 	switch {
-	case req.Model == "" || len(req.Model) > 200 || strings.ContainsFunc(req.Model, unicode.IsControl):
-		return "model is required, at most 200 bytes, without control characters"
 	case strings.TrimSpace(req.Prompt) == "":
 		return "prompt is required"
 	case len(req.JSONSchema) > maxSchema:
@@ -166,6 +177,11 @@ func (s *server) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) claim(w http.ResponseWriter, r *http.Request) {
+	target := api.Target(cmp.Or(r.URL.Query().Get("target"), string(api.TargetWorker)))
+	if target != api.TargetWorker && target != api.TargetSession {
+		writeError(w, http.StatusBadRequest, "target must be worker or session")
+		return
+	}
 	var claim *api.Claim
 	var state store.State
 	err := poll(r, func() (bool, error) {
@@ -174,7 +190,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 			return true, nil
 		}
 		var err error
-		claim, state, err = s.store.Claim(r.Context(), r.Header.Get(api.WorkerHeader))
+		claim, state, err = s.store.Claim(r.Context(), target, r.Header.Get(api.WorkerHeader))
 		return claim != nil, err
 	})
 	if err != nil {
@@ -185,7 +201,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	s.log.Info("job claimed", "job", claim.ID, "model", state.Model, "attempts", state.Attempts)
+	s.log.Info("job claimed", "job", claim.ID, "target", state.Target, "model", state.Model, "attempts", state.Attempts)
 	writeJSON(w, http.StatusOK, claim)
 }
 
@@ -218,7 +234,7 @@ func (s *server) finish(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.log.Info("job finished", "job", id, "model", state.Model, "outcome", req.Outcome.Kind,
+	s.log.Info("job finished", "job", id, "target", state.Target, "model", state.Model, "outcome", req.Outcome.Kind,
 		"status", state.Status, "attempts", state.Attempts)
 	w.WriteHeader(http.StatusNoContent)
 }

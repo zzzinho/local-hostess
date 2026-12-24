@@ -19,7 +19,7 @@ CALLER_TOKEN=$(openssl rand -hex 24)
 WORKER_TOKEN=$(openssl rand -hex 24)
 ADMIN_TOKEN=$(openssl rand -hex 24)
 export SQUIDWARD_CALLER_TOKEN=$CALLER_TOKEN SQUIDWARD_WORKER_TOKEN=$WORKER_TOKEN SQUIDWARD_ADMIN_TOKEN=$ADMIN_TOKEN
-SCENARIOS="a b c d e f g h i j k l m n o p q r s"
+SCENARIOS="a b c d e f g h i j k l m n o p q r s t u v w"
 GROUPS_PIDS=()
 
 descendants() {
@@ -439,6 +439,67 @@ group_service() { # o, p, q, r, s
 	svc stop >/dev/null 2>&1
 }
 
+# 저장된 설정만 쓰는 squidward 의 세션 쪽 실행. 환경 변수 토큰 없음.
+session_env() { env -u SQUIDWARD_WORKER_TOKEN SQUIDWARD_HOME="$D/sq-mcp" "$@"; }
+session_job() { jq -nc --arg p "$1" '{target:"session",prompt:$p}'; }
+# 작업의 상태, 차감, 시도 수
+state_of() { db "select status || ' ' || attempts || ' ' || (select count(*) from attempts where job_id = jobs.id) from jobs where id='$1'"; }
+
+group_session() { # t, u, v, w
+	start_server
+	start_worker w "$HOME"
+	echo "$WORKER_TOKEN" | session_env "$BIN" worker setup --server "$URL" --name poc-session >"$D/setup.out" 2>&1
+
+	# w: 더 오래된 session 작업이 있어도 워커는 worker 작업만 가져감.
+	submit "$(session_job 'Reply with exactly the word pong.')"
+	local sid=$ID
+	submit "$(job 'Reply with exactly the word pong.')"
+	await "$ID"
+	[ "$(field .status) $(state_of "$sid")" = "succeeded queued 0 0" ]
+	report w $? "나중에 등록한 worker 작업 status=$(field .status), 먼저 등록한 session 작업(상태 차감 시도)=$(state_of "$sid")"
+
+	# t: MCP 서버에 JSON-RPC 를 직접 보내는 성공 경로.
+	printf '%s\n' \
+		'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","clientInfo":{"name":"claude-code","version":"2.1.358"}}}' \
+		'{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+		'{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+		'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"next_job"}}' \
+		'{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"finish_job","arguments":{"result":"pong from session"}}}' |
+		session_env "$BIN" mcp >"$D/rpc.out" 2>"$D/mcp.log"
+	local messages marked hits
+	messages=$(jq -s 'map(select(.jsonrpc == "2.0")) | length' "$D/rpc.out")
+	marked=$(jq -rs '[.[] | select(.id == 2) | .result.tools[] | select(._meta["anthropic/requiresUserInteraction"] == true) | .name] | join(",")' "$D/rpc.out")
+	hits=$(grep -ciE "exactly the word|pong|$WORKER_TOKEN" "$D/mcp.log")
+	call GET "/v1/jobs/$sid" "$CALLER_TOKEN" ""
+	[ "$messages $(wc -l <"$D/rpc.out" | tr -d ' ') $marked $hits" = "4 4 finish_job 0" ] &&
+		[ "$(field .status)" = succeeded ] && [ "$(field .result)" = "pong from session" ]
+	report t $? "status=$(field .status), result=$(field .result), stdout ${messages}줄 모두 프로토콜, 승인 표시=$marked, MCP 로그의 토큰·본문 ${hits}줄"
+
+	# u, v: 실제 claude 세션. 승인할 사람이 없는 -p 에서는 bypassPermissions 여도 전송 거부.
+	submit "$(session_job 'Reply with exactly the word pong.')"
+	local id=$ID i tools denied taken
+	jq -nc --arg c "$BIN" --arg h "$D/sq-mcp" '{mcpServers:{squidward:{command:$c,args:["mcp"],env:{SQUIDWARD_HOME:$h}}}}' >"$D/mcp.json"
+	mkdir "$D/cwd"
+	echo "Call the squidward next_job tool once, answer the request it returns, then call finish_job once with that answer. Do not call any other tool." |
+		(cd "$D/cwd" && session_env claude -p --model "$MODEL" --setting-sources "" --strict-mcp-config --mcp-config "$D/mcp.json" \
+			--no-session-persistence --tools Read --permission-mode bypassPermissions --output-format stream-json --verbose) >"$D/claude.jsonl" 2>"$D/claude.log"
+	tools=$(jq -r 'select(.type == "assistant") | .message.content[]? | select(.type == "tool_use") | .name' "$D/claude.jsonl" | tr '\n' ' ')
+	denied=$(jq -r 'select(.type == "result") | .permission_denials[]?.tool_name' "$D/claude.jsonl" | sort -u | tr '\n' ' ')
+	# MCP 서버의 반납은 claude 종료와 함께라 잠시 대기.
+	for i in $(seq 50); do
+		[ "$(db "select status from jobs where id='$id'")" = queued ] && break
+		sleep 0.1
+	done
+	call GET "/v1/jobs/$id" "$CALLER_TOKEN" ""
+	taken=$(db "select count(*) from attempts where job_id='$id'")
+	[ "$taken" -ge 1 ] && grep -q mcp__squidward__finish_job <<<"$denied" && [ -z "$(field .result)" ] && [ "$(field .status)" != succeeded ]
+	report u $? "호출한 도구=$tools, 거부=${denied:-없음}, 호출자의 status=$(field .status) result=$(field .result | head -c 40)"
+	local released
+	released=$(db "select kind || '(' || reason || ')' from attempts where job_id='$id' order by rowid desc limit 1")
+	[ "$(state_of "$id") $released" = "queued 0 1 worker_error(세션 종료)" ]
+	report v $? "claude 종료 뒤 작업(상태 차감 시도)=$(state_of "$id"), 마지막 시도=$released"
+}
+
 # ---- 실행 ----
 
 START=$(date +%s)
@@ -464,7 +525,7 @@ run_wave() { # 그룹 이름. claude 동시 실행 4개 이하가 되도록 묶�
 
 run_wave basic schema offline kill
 run_wave model logout tools mention
-run_wave admin service
+run_wave admin service session
 
 failed=0
 for s in $SCENARIOS; do

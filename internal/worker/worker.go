@@ -2,13 +2,10 @@
 package worker
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -18,6 +15,7 @@ import (
 
 	"github.com/zzzinho/squidward/internal/api"
 	"github.com/zzzinho/squidward/internal/llm"
+	"github.com/zzzinho/squidward/internal/workerapi"
 )
 
 const (
@@ -30,11 +28,6 @@ const (
 	// describeInterval 은 로그인 만료 시각을 다시 읽는 간격.
 	describeInterval = 10 * time.Minute
 	statusTimeout    = 10 * time.Second
-)
-
-var (
-	errUnauthorized = errors.New("서버가 워커 토큰을 거절")
-	errLeaseLost    = errors.New("lease lost")
 )
 
 // Cause 는 일하지 않는 까닭의 분류.
@@ -155,7 +148,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	cause, reason := CauseShutdown, "워커 종료"
 	var stopped *stopError
 	switch {
-	case errors.Is(err, errUnauthorized):
+	case errors.Is(err, workerapi.ErrUnauthorized):
 		cause, reason = CauseToken, err.Error()
 	case errors.As(err, &stopped):
 		cause, reason = stopped.cause, stopped.reason
@@ -177,7 +170,7 @@ func (w *Worker) loop(ctx context.Context) error {
 		if ctx.Err() == nil {
 			w.connected(err)
 		}
-		if errors.Is(err, errUnauthorized) {
+		if errors.Is(err, workerapi.ErrUnauthorized) {
 			return err
 		}
 		if err != nil {
@@ -306,7 +299,7 @@ func (w *Worker) handle(ctx context.Context, claim *api.Claim) llm.Result {
 	log := w.log.With("job", claim.ID, "model", claim.Request.Model, "verdict", result.Verdict,
 		"duration", time.Since(start).Round(time.Millisecond),
 		"input_tokens", result.InputTokens, "output_tokens", result.OutputTokens)
-	if errors.Is(context.Cause(runCtx), errLeaseLost) {
+	if errors.Is(context.Cause(runCtx), workerapi.ErrLeaseLost) {
 		log.Warn("lease lost, result discarded")
 		return result
 	}
@@ -349,8 +342,8 @@ func (w *Worker) heartbeat(ctx context.Context, claim *api.Claim, cancelRun cont
 		reqCtx, cancel := context.WithTimeout(ctx, w.cfg.Heartbeat)
 		_, err := w.post(reqCtx, "/v1/worker/jobs/"+claim.ID+"/heartbeat", api.Heartbeat{LeaseToken: claim.LeaseToken}, nil)
 		cancel()
-		if errors.Is(err, errLeaseLost) {
-			cancelRun(errLeaseLost)
+		if errors.Is(err, workerapi.ErrLeaseLost) {
+			cancelRun(workerapi.ErrLeaseLost)
 			return
 		}
 		if err != nil && ctx.Err() == nil {
@@ -365,7 +358,7 @@ func (w *Worker) report(ctx context.Context, claim *api.Claim, outcome api.Outco
 	backoff := minBackoff
 	for attempt := 1; ; attempt++ {
 		_, err := w.post(ctx, "/v1/worker/jobs/"+claim.ID+"/finish", body, nil)
-		if err == nil || errors.Is(err, errLeaseLost) || errors.Is(err, errUnauthorized) || attempt == 4 {
+		if err == nil || errors.Is(err, workerapi.ErrLeaseLost) || errors.Is(err, workerapi.ErrUnauthorized) || attempt == 4 {
 			return err
 		}
 		sleep(ctx, backoff)
@@ -385,37 +378,8 @@ func (w *Worker) claim(ctx context.Context) (*api.Claim, error) {
 func (w *Worker) post(ctx context.Context, path string, in, out any) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, claimWait+15*time.Second)
 	defer cancel()
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return 0, err
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.cfg.Server+path, body)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+w.cfg.Token)
 	// ID 는 New 이후 불변.
-	req.Header.Set(api.WorkerHeader, w.status.ID)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized:
-		return resp.StatusCode, errUnauthorized
-	case resp.StatusCode == http.StatusConflict:
-		return resp.StatusCode, errLeaseLost
-	case resp.StatusCode >= 300:
-		return resp.StatusCode, fmt.Errorf("server responded %s", resp.Status)
-	case out != nil && resp.StatusCode == http.StatusOK:
-		return resp.StatusCode, json.NewDecoder(resp.Body).Decode(out)
-	}
-	return resp.StatusCode, nil
+	return workerapi.Client{Server: w.cfg.Server, Token: w.cfg.Token, WorkerID: w.status.ID}.Post(ctx, path, in, out)
 }
 
 func sleep(ctx context.Context, d time.Duration) {

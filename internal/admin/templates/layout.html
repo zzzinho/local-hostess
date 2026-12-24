@@ -32,12 +32,13 @@
 
 {{define "jobtable"}}
 <table class="stack jobs">
-<thead><tr><th>ID</th><th>상태</th><th>모델</th><th class="num">차감</th><th>등록</th><th class="num" title="등록 또는 다시 실행부터 종료까지">걸린 시간</th><th>실패 이유</th></tr></thead>
+<thead><tr><th>ID</th><th>상태</th><th>대상</th><th>모델</th><th class="num">차감</th><th>등록</th><th class="num" title="등록 또는 다시 실행부터 종료까지">걸린 시간</th><th>실패 이유</th></tr></thead>
 <tbody>
 {{range .}}
 <tr data-key="{{.ID}}">
 <td data-label="ID"><a class="id" href="/jobs/{{.ID}}">{{.ID}}</a></td>
 <td data-label="상태"><span class="status {{.Status}}">{{.Label}}</span></td>
+<td data-label="대상" class="nowrap">{{.Target}}</td>
 <td data-label="모델">{{.Model}}</td>
 <td data-label="차감" class="num">{{.Attempts}}</td>
 <td data-label="등록" class="nowrap">{{template "time" .Created}}</td>
