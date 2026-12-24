@@ -9,6 +9,7 @@ for tool in go claude curl jq sqlite3 lsof openssl; do
 	command -v "$tool" >/dev/null || { echo "필요한 도구 없음: $tool" >&2; exit 2; }
 done
 
+FAILED_LOGS=${TMPDIR:-/tmp}/localhostess-poc-$$
 T=$(mktemp -d)
 BIN=$T/localhostess
 mkdir -p "$T/pids" "$T/tmp"
@@ -195,7 +196,7 @@ group_offline() { # c
 group_kill() { # d
 	start_server --lease 5s
 	start_worker w1 "$HOME" --heartbeat 1s
-	local w1=$WORKER_PID id old orphan i token late early
+	local w1=$WORKER_PID id old orphan i token late early reclaimed
 	submit "$(job 'Reply with exactly the word pong.')"
 	id=$ID
 	wait_child "$w1" || { report d 1 "첫 워커의 claude 자식 관찰 실패"; return; }
@@ -219,6 +220,8 @@ group_kill() { # d
 		[ -n "$token" ] && [ "$token" != "$old" ] && break
 		sleep 0.1
 	done
+	# 임대 만료의 차감은 재배정 시점에 확인. 이후 API 일시 오류로 늘어나는 차감은 정상 재시도.
+	reclaimed=$(db "select attempts from jobs where id='$id'")
 	call POST "/v1/worker/jobs/$id/finish" "$WORKER_TOKEN" \
 		"$(jq -nc --arg t "$old" '{lease_token:$t,outcome:{kind:"success",result:"stale"}}')"
 	late=$CODE
@@ -226,8 +229,8 @@ group_kill() { # d
 	local attempts
 	attempts=$(db "select attempts from jobs where id='$id'")
 	[ "$early" = running ] && [ "$late" = 409 ] && [ "$(field .status)" = succeeded ] &&
-		[ "$(field .result)" != stale ] && [ "$attempts" = 1 ]
-	report d $? "kill -9 직후 status=$early (claude 고아 잔존=$orphan), 옛 토큰 finish $late, 두 번째 워커 status=$(field .status), 차감 횟수=$attempts"
+		[ "$(field .result)" != stale ] && [ "$reclaimed" = 1 ]
+	report d $? "kill -9 직후 status=$early (claude 고아 잔존=$orphan), 옛 토큰 finish $late, 두 번째 워커 status=$(field .status), 재배정 시점 차감=$reclaimed, 최종 차감=$attempts"
 }
 
 group_model() { # e
@@ -326,4 +329,12 @@ for s in $SCENARIOS; do
 	grep -q '^PASS' "$T/result.$s" 2>/dev/null || failed=$((failed + 1))
 done
 echo "실패 ${failed}건, 전체 $(($(date +%s) - START))초"
+if [ "$failed" != 0 ]; then
+	for log in "$T"/*/*.log; do
+		[ -e "$log" ] || continue
+		mkdir -p "$FAILED_LOGS"
+		cp "$log" "$FAILED_LOGS/$(basename "$(dirname "$log")")-${log##*/}"
+	done
+	echo "서버·워커 로그: $FAILED_LOGS"
+fi
 [ "$failed" = 0 ]
