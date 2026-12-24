@@ -131,4 +131,4 @@ curl -s "http://127.0.0.1:8080/v1/jobs/<id>?wait=30" \
 
 ## 라이선스
 
-미정.
+[MIT](LICENSE)
