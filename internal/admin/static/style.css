@@ -31,7 +31,7 @@ h3 { font-size: .875rem; margin: 1rem 0 .25rem; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; vertical-align: top; padding: .3rem .75rem .3rem 0; border-bottom: 1px solid var(--line); }
 th { color: var(--muted); font-weight: 600; font-size: .8125rem; white-space: nowrap; }
-.num { text-align: right; }
+th.num, td.num { text-align: right; }
 .nowrap { white-space: nowrap; }
 .reason { overflow-wrap: anywhere; }
 .version { overflow-wrap: anywhere; font-size: .8125rem; max-width: 14rem; }
@@ -55,7 +55,10 @@ button.primary { background: var(--link); border-color: var(--link); color: var(
 .login { display: flex; flex-direction: column; align-items: stretch; gap: .5rem; max-width: 22rem; }
 .notice { border: 1px solid var(--line); background: var(--fill); padding: .5rem .75rem; }
 .notice.bad { color: var(--bad); border-color: var(--bad); max-width: 22rem; }
-@media (max-width: 52rem) {
+@media (min-width: 64.01rem) {
+	.stack .id { white-space: nowrap; }
+}
+@media (max-width: 64rem) {
 	table.stack, .stack tbody, .stack tr, .stack td { display: block; }
 	.stack thead { display: none; }
 	.stack tr { border-bottom: 1px solid var(--line); padding: .5rem 0; }

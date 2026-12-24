@@ -413,3 +413,23 @@ func TestPortsServeOnlyTheirPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestSecurityHeaders(t *testing.T) {
+	w := newHarness(t).do("GET", "/login", nil)
+	tests := []struct {
+		name, header, want string
+	}{
+		{"인라인 코드를 막는 CSP", "Content-Security-Policy", "default-src 'none'"},
+		{"프레임 삽입 차단", "Content-Security-Policy", "frame-ancestors 'none'"},
+		{"MIME 추측 차단", "X-Content-Type-Options", "nosniff"},
+		{"다른 출처에는 referrer 미전달", "Referrer-Policy", "same-origin"},
+		{"본문 캐시 금지", "Cache-Control", "no-store"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := w.Header().Get(tt.header); !strings.Contains(got, tt.want) {
+				t.Errorf("%s = %q", tt.header, got)
+			}
+		})
+	}
+}

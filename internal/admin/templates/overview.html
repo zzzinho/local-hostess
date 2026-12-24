@@ -12,9 +12,9 @@
 {{range .Workers}}
 <tr>
 <td data-label="이름">{{.Name}}</td>
-<td data-label="상태" class="reason"><span class="status {{.Level}}">{{.State}}</span>
+<td data-label="상태" class="reason"><div><span class="status {{.Level}}">{{.State}}</span>
 {{if .Until.Exact}} {{template "time" .Until}} 재개{{end}}
-{{if .Reason}}<div class="muted">{{.Reason}}</div>{{end}}</td>
+{{if .Reason}}<div class="muted">{{.Reason}}</div>{{end}}</div></td>
 <td data-label="마지막 접속" class="nowrap">{{template "time" .LastSeen}}</td>
 <td data-label="로그인 만료" class="nowrap {{.LoginLevel}}">{{if .Login.Exact}}{{template "time" .Login}}{{else}}<span class="muted">알 수 없음</span>{{end}}</td>
 <td data-label="localhostess" class="version">{{.Version}}</td>
