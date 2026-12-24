@@ -4,6 +4,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/zzzinho/local-hostess/internal/api"
 )
@@ -30,7 +31,14 @@ type Result struct {
 	OutputTokens     int
 }
 
-// Runner 는 ctx 가 끝나면 실행을 중단하고 반환.
+// Info 의 빈 값은 알 수 없음.
+type Info struct {
+	Version        string
+	LoginExpiresAt time.Time
+}
+
+// Runner 의 Run 은 ctx 가 끝나면 실행을 중단하고 반환.
 type Runner interface {
 	Run(ctx context.Context, req api.JobRequest) Result
+	Describe(ctx context.Context) Info
 }

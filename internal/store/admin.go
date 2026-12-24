@@ -1,0 +1,212 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/zzzinho/local-hostess/internal/api"
+)
+
+// LeaseExpired 는 보고 없이 임대가 끝난 시도의 결과 종류. 나머지 종류는 api.OutcomeKind.
+const LeaseExpired api.OutcomeKind = "lease_expired"
+
+const (
+	PageSize    = 50
+	recentLimit = 10
+)
+
+// JobSummary 는 본문을 뺀 작업 정보. 진행 중인 작업의 FinishedAt 은 빈 값.
+type JobSummary struct {
+	ID       string
+	Model    string
+	Status   api.Status
+	Attempts int
+	Reason   string
+	// QueuedAt 은 등록 또는 마지막 다시 실행 시각.
+	CreatedAt, QueuedAt, FinishedAt time.Time
+}
+
+// Attempt 는 시도 하나. 실행 중인 시도의 Kind 와 EndedAt 은 빈 값.
+type Attempt struct {
+	WorkerName                string
+	StartedAt, EndedAt        time.Time
+	Kind                      api.OutcomeKind
+	Reason                    string
+	InputTokens, OutputTokens int
+}
+
+type JobDetail struct {
+	JobSummary
+	ExpiresAt        time.Time
+	Request          api.JobRequest
+	Result           *string
+	StructuredOutput json.RawMessage
+	History          []Attempt
+}
+
+type Overview struct {
+	Counts map[api.Status]int
+	// OldestQueued 는 가장 오래 기다린 queued 작업의 QueuedAt. 없으면 빈 값.
+	OldestQueued time.Time
+	Workers      []Worker
+	RecentFailed []JobSummary
+}
+
+func (s *Store) Overview(ctx context.Context) (Overview, error) {
+	o := Overview{Counts: map[api.Status]int{}}
+	err := s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
+		rows, err := tx.QueryContext(ctx, `SELECT status, count(*) FROM jobs GROUP BY status`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var status api.Status
+			var n int
+			if err := rows.Scan(&status, &n); err != nil {
+				return err
+			}
+			o.Counts[status] = n
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		var oldest sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT min(queued_at) FROM jobs WHERE status = 'queued'`).Scan(&oldest); err != nil {
+			return err
+		}
+		o.OldestQueued = fromNanos(oldest)
+		if o.Workers, err = s.workers(ctx, tx); err != nil {
+			return err
+		}
+		o.RecentFailed, err = summaries(ctx, tx, `WHERE status = 'failed' ORDER BY finished_at DESC, rowid DESC LIMIT ?`, recentLimit)
+		return err
+	})
+	return o, err
+}
+
+// List 는 최신순 한 쪽. status 가 비면 전체, page 는 1부터. more 는 다음 쪽 존재 여부.
+func (s *Store) List(ctx context.Context, status api.Status, page int) (jobs []JobSummary, more bool, err error) {
+	err = s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
+		where, args := "", []any{}
+		if status != "" {
+			where, args = "WHERE status = ? ", append(args, status)
+		}
+		args = append(args, PageSize+1, (max(page, 1)-1)*PageSize)
+		jobs, err = summaries(ctx, tx, where+`ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`, args...)
+		return err
+	})
+	if len(jobs) > PageSize {
+		jobs, more = jobs[:PageSize], true
+	}
+	return jobs, more, err
+}
+
+func summaries(ctx context.Context, tx *sql.Tx, clause string, args ...any) ([]JobSummary, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, model, status, attempts, reason, created_at, queued_at, finished_at FROM jobs `+clause, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var jobs []JobSummary
+	for rows.Next() {
+		var j JobSummary
+		var created, queued, finished sql.NullInt64
+		if err := rows.Scan(&j.ID, &j.Model, &j.Status, &j.Attempts, &j.Reason, &created, &queued, &finished); err != nil {
+			return nil, err
+		}
+		j.CreatedAt, j.QueuedAt, j.FinishedAt = fromNanos(created), fromNanos(queued), fromNanos(finished)
+		jobs = append(jobs, j)
+	}
+	return jobs, rows.Err()
+}
+
+func (s *Store) Detail(ctx context.Context, id string) (JobDetail, error) {
+	var d JobDetail
+	err := s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
+		jobs, err := summaries(ctx, tx, `WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if len(jobs) == 0 {
+			return ErrNotFound
+		}
+		d.JobSummary = jobs[0]
+		var expires sql.NullInt64
+		var result sql.NullString
+		var schema, structured []byte
+		if err := tx.QueryRowContext(ctx,
+			`SELECT system, prompt, json_schema, expires_at, result, structured_output FROM jobs WHERE id = ?`, id).
+			Scan(&d.Request.System, &d.Request.Prompt, &schema, &expires, &result, &structured); err != nil {
+			return err
+		}
+		d.Request.Model, d.Request.JSONSchema = d.Model, schema
+		d.ExpiresAt, d.StructuredOutput = fromNanos(expires), structured
+		if result.Valid {
+			d.Result = &result.String
+		}
+		rows, err := tx.QueryContext(ctx, `
+			SELECT worker_name, started_at, ended_at, kind, reason, input_tokens, output_tokens
+			FROM attempts WHERE job_id = ? ORDER BY rowid`, id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a Attempt
+			var started, ended sql.NullInt64
+			if err := rows.Scan(&a.WorkerName, &started, &ended, &a.Kind, &a.Reason, &a.InputTokens, &a.OutputTokens); err != nil {
+				return err
+			}
+			a.StartedAt, a.EndedAt = fromNanos(started), fromNanos(ended)
+			d.History = append(d.History, a)
+		}
+		return rows.Err()
+	})
+	return d, err
+}
+
+// Cancel 은 queued 작업만 failed(canceled) 로 전이.
+func (s *Store) Cancel(ctx context.Context, id string) error {
+	return s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE jobs SET status = 'failed', reason = 'canceled', finished_at = ? WHERE id = ? AND status = 'queued'`,
+			now.UnixNano(), id)
+		return changed(ctx, tx, id, res, err)
+	})
+}
+
+// Retry 는 failed 작업만 같은 ID 의 queued 로 전이. 시도 이력은 유지.
+func (s *Store) Retry(ctx context.Context, id string) error {
+	return s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE jobs SET status = 'queued', attempts = 0, reason = '', result = NULL, structured_output = NULL,
+				finished_at = NULL, queued_at = ?, expires_at = ?
+			WHERE id = ? AND status = 'failed'`,
+			now.UnixNano(), now.Add(s.opts.TTL).UnixNano(), id)
+		return changed(ctx, tx, id, res, err)
+	})
+}
+
+// changed 는 갱신된 행이 없는 이유를 ErrNotFound 와 ErrStateChanged 로 구분.
+func changed(ctx context.Context, tx *sql.Tx, id string, res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return err
+	}
+	var one int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id = ?`, id).Scan(&one)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrNotFound
+	case err != nil:
+		return err
+	}
+	return ErrStateChanged
+}

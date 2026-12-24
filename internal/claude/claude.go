@@ -92,6 +92,29 @@ func (r Runner) loggedOut(ctx context.Context, cwd string) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == 1
 }
 
+// Describe 는 claude 의 버전과 로그인 만료 시각.
+// auth status 출력의 계정 정보는 만료 시각 외에 읽지도 남기지도 않음.
+func (r Runner) Describe(ctx context.Context) llm.Info {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var info llm.Info
+	cwd := os.TempDir()
+	if out, _, err := r.exec(ctx, cwd, nil, "--version"); err == nil {
+		info.Version, _, _ = strings.Cut(strings.TrimSpace(string(out)), "\n")
+	}
+	if out, _, err := r.exec(ctx, cwd, nil, "auth", "status"); err == nil {
+		var status struct {
+			LoginExpiresAt string `json:"loginExpiresAt"`
+		}
+		if json.Unmarshal(out, &status) == nil {
+			if t, err := time.Parse(time.RFC3339, status.LoginExpiresAt); err == nil {
+				info.LoginExpiresAt = t
+			}
+		}
+	}
+	return info
+}
+
 type startError struct{ error }
 
 func (r Runner) exec(ctx context.Context, cwd string, stdin io.Reader, args ...string) (stdout, stderr []byte, err error) {

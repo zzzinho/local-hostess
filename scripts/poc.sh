@@ -17,8 +17,9 @@ mkdir -p "$T/pids" "$T/tmp"
 export TMPDIR=$T/tmp
 CALLER_TOKEN=$(openssl rand -hex 24)
 WORKER_TOKEN=$(openssl rand -hex 24)
-export LOCALHOSTESS_CALLER_TOKEN=$CALLER_TOKEN LOCALHOSTESS_WORKER_TOKEN=$WORKER_TOKEN
-SCENARIOS="a b c d e f g h i j k l"
+ADMIN_TOKEN=$(openssl rand -hex 24)
+export LOCALHOSTESS_CALLER_TOKEN=$CALLER_TOKEN LOCALHOSTESS_WORKER_TOKEN=$WORKER_TOKEN LOCALHOSTESS_ADMIN_TOKEN=$ADMIN_TOKEN
+SCENARIOS="a b c d e f g h i j k l m n"
 GROUPS_PIDS=()
 
 descendants() {
@@ -58,13 +59,17 @@ trap 'exit 130' INT TERM
 # ---- 시나리오 공용. 각 그룹은 자기 디렉터리, 서버, DB, 포트를 사용 ----
 
 start_server() { # 추가 플래그
-	"$BIN" server --addr 127.0.0.1:0 --db "$D/jobs.db" "$@" >"$D/server.log" 2>&1 &
+	"$BIN" server --addr 127.0.0.1:0 --admin-addr 127.0.0.1:0 --db "$D/jobs.db" "$@" >"$D/server.log" 2>&1 &
 	SERVER_PID=$!
 	track "$SERVER_PID"
 	local i addr
 	for i in $(seq 100); do
 		addr=$(sed -n 's/.*msg=listening addr=//p' "$D/server.log")
-		[ -n "$addr" ] && { URL=http://$addr; return; }
+		if [ -n "$addr" ]; then
+			URL=http://$addr
+			ADMIN_URL=http://$(sed -n 's/.*msg="admin listening" addr=//p' "$D/server.log")
+			return
+		fi
 		sleep 0.1
 	done
 	echo "서버 시작 실패: $(cat "$D/server.log")"
@@ -108,12 +113,12 @@ await() { # 작업 ID. 완료까지 long poll
 field() { jq -r "$1 // empty" <<<"$BODY"; }
 db() { sqlite3 -cmd '.timeout 3000' "$D/jobs.db" "$1"; }
 
-# 실행 중인 claude 자식이 생길 때까지 대기. CHILD 설정
+# 작업 실행용 claude 자식이 생길 때까지 대기. 버전, 로그인 확인용 호출은 제외. CHILD 설정
 wait_child() {
 	local i
 	CHILD=
 	for i in $(seq 200); do
-		CHILD=$(pgrep -P "$1" | head -1)
+		CHILD=$(pgrep -P "$1" -f -- --output-format | head -1)
 		[ -n "$CHILD" ] && { track "$CHILD"; return 0; }
 		sleep 0.05
 	done
@@ -164,7 +169,7 @@ group_basic() { # a, g, h, j, l
 	report j $? "같은 키 재등록 $same_code, 같은 ID=$([ "$same" = "$id" ] && echo yes || echo no), 다른 내용 $CODE, 작업 $(db 'select count(*) from jobs')건"
 
 	local hits
-	hits=$(cat "$D/server.log" "$D/w.log" | grep -ciE "exactly the word|pong|$CALLER_TOKEN|$WORKER_TOKEN")
+	hits=$(cat "$D/server.log" "$D/w.log" | grep -ciE "exactly the word|pong|$CALLER_TOKEN|$WORKER_TOKEN|$ADMIN_TOKEN")
 	[ "$hits" = 0 ] && grep -q "job reported" "$D/w.log"
 	report l $? "서버·워커 로그 $(cat "$D/server.log" "$D/w.log" | wc -l | tr -d ' ')줄 중 프롬프트·결과·토큰이 있는 줄 ${hits}개"
 }
@@ -297,6 +302,38 @@ group_mention() { # k
 	report k $? "@경로 프롬프트 status=$(field .status), 파일 내용 노출=$leaked, result=$(field .result | head -c 100 | tr '\n' ' ')"
 }
 
+# 관리자 화면 요청. 세션 쿠키는 그룹 디렉터리의 파일
+admin_get() { curl -sS -m 10 -b "$D/cookie" "$ADMIN_URL$1"; }
+admin_post() { curl -sS -m 10 -b "$D/cookie" -c "$D/cookie" -o /dev/null -w '%{http_code}' -X POST "$ADMIN_URL$1" "${@:2}"; }
+
+group_admin() { # m, n
+	start_server
+	mkdir "$D/home"
+	submit "$(job 'Reply with exactly the word pong.')"
+	local id=$ID i login page
+	start_worker out "$D/home" --name poc-worker
+	for i in $(seq 200); do
+		ours "$WORKER_PID" || break
+		sleep 0.1
+	done
+	login=$(admin_post /login --data-urlencode "token=$ADMIN_TOKEN")
+	page=$(admin_get /)
+	[ "$login" = 303 ] && grep -q '처리 불가: 워커 멈춤 (로그인 필요' <<<"$page" && grep -q '대기 작업 1개' <<<"$page"
+	report m $? "로그인 $login, 개요 첫 줄='$(sed -n 's:.*<h1>\(.*\)</h1>.*:\1:p' <<<"$page")'"
+
+	local canceled retried before
+	canceled=$(admin_post "/jobs/$id/cancel")
+	call GET "/v1/jobs/$id" "$CALLER_TOKEN" ""
+	before="$(field .status)($(field .reason))"
+	retried=$(admin_post "/jobs/$id/retry")
+	start_worker ok "$HOME" --name poc-worker
+	await "$id"
+	page=$(admin_get "/jobs/$id")
+	[ "$canceled $before $retried" = "303 failed(canceled) 303" ] && [ "$(field .status)" = succeeded ] &&
+		grep -q '작업 반납' <<<"$page" && grep -q '>성공</span>' <<<"$page"
+	report n $? "UI 취소 $canceled 뒤 $before, UI 다시 실행 $retried 뒤 status=$(field .status), 상세의 이력 $(grep -c 'data-label="회차"' <<<"$page")회"
+}
+
 # ---- 실행 ----
 
 START=$(date +%s)
@@ -322,6 +359,7 @@ run_wave() { # 그룹 이름. claude 동시 실행 4개 이하가 되도록 묶�
 
 run_wave basic schema offline kill
 run_wave model logout tools mention
+run_wave admin
 
 failed=0
 for s in $SCENARIOS; do

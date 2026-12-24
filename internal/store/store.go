@@ -22,6 +22,8 @@ var (
 	ErrNotFound    = errors.New("job not found")
 	ErrKeyConflict = errors.New("idempotency key reused with different content")
 	ErrLeaseLost   = errors.New("lease token is not current")
+	// ErrStateChanged 는 작업 상태가 조작의 전제와 다름.
+	ErrStateChanged = errors.New("job status changed")
 )
 
 type Options struct {
@@ -45,8 +47,11 @@ type State struct {
 	Attempts int
 }
 
+// schemaVersion 은 PRAGMA user_version 값. 이전 기능이 없어 다른 버전의 파일은 거절.
+const schemaVersion = 1
+
 const schema = `
-CREATE TABLE IF NOT EXISTS jobs (
+CREATE TABLE jobs (
 	id                TEXT PRIMARY KEY,
 	idempotency_key   TEXT UNIQUE,
 	request_hash      TEXT NOT NULL,
@@ -59,12 +64,37 @@ CREATE TABLE IF NOT EXISTS jobs (
 	lease_token       TEXT,
 	lease_until       INTEGER,
 	created_at        INTEGER NOT NULL,
+	queued_at         INTEGER NOT NULL,
 	expires_at        INTEGER NOT NULL,
+	finished_at       INTEGER,
 	result            TEXT,
 	structured_output BLOB,
 	reason            TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, created_at);`
+CREATE INDEX jobs_status ON jobs (status, created_at);
+CREATE INDEX jobs_created ON jobs (created_at);
+CREATE TABLE attempts (
+	job_id        TEXT NOT NULL REFERENCES jobs (id),
+	worker_name   TEXT NOT NULL,
+	started_at    INTEGER NOT NULL,
+	ended_at      INTEGER,
+	kind          TEXT NOT NULL DEFAULT '',
+	reason        TEXT NOT NULL DEFAULT '',
+	input_tokens  INTEGER NOT NULL DEFAULT 0,
+	output_tokens INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX attempts_job ON attempts (job_id);
+CREATE TABLE workers (
+	id               TEXT PRIMARY KEY,
+	name             TEXT NOT NULL,
+	version          TEXT NOT NULL,
+	runner_version   TEXT NOT NULL,
+	login_expires_at INTEGER,
+	state            TEXT NOT NULL,
+	state_until      INTEGER,
+	reason           TEXT NOT NULL,
+	last_seen        INTEGER NOT NULL
+);`
 
 func Open(path string, opts Options) (*Store, error) {
 	if opts.Now == nil {
@@ -84,11 +114,37 @@ func Open(path string, opts Options) (*Store, error) {
 	}
 	// 연결 하나로 모든 트랜잭션을 직렬화.
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if err := initSchema(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("create schema: %w", err)
+		return nil, fmt.Errorf("database %s: %w", path, err)
 	}
 	return &Store{db: db, opts: opts}, nil
+}
+
+// initSchema 는 빈 파일에만 스키마를 생성.
+func initSchema(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var version, objects int
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(`SELECT count(*) FROM sqlite_schema`).Scan(&objects); err != nil {
+		return err
+	}
+	switch {
+	case version == schemaVersion:
+		return nil
+	case version != 0 || objects != 0:
+		return fmt.Errorf("스키마 버전 %d 은 지원하지 않음 (필요한 버전 %d). 이전 기능이 없으므로 파일을 옮기거나 지운 뒤 다시 실행 필요", version, schemaVersion)
+	}
+	if _, err := tx.Exec(schema + fmt.Sprintf("\nPRAGMA user_version = %d;", schemaVersion)); err != nil {
+		return fmt.Errorf("create schema: %w", err)
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -113,19 +169,28 @@ func (s *Store) tx(ctx context.Context, fn func(tx *sql.Tx, now time.Time) error
 
 func (s *Store) sweep(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	exhausted := fmt.Sprintf("%d회 시도 소진: 임대 만료", s.opts.MaxAttempts)
+	// 임대 만료도 시도 하나의 끝. 작업 상태를 바꾸기 전에 반영.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE attempts SET kind = ?, reason = '임대 만료',
+			ended_at = (SELECT lease_until FROM jobs WHERE jobs.id = attempts.job_id)
+		WHERE ended_at IS NULL AND job_id IN (SELECT id FROM jobs WHERE status = 'running' AND lease_until <= ?)`,
+		LeaseExpired, now.UnixNano()); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `
 		UPDATE jobs SET
 			attempts = attempts + 1,
+			finished_at = CASE WHEN attempts + 1 >= ? THEN lease_until END,
 			status = CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE 'queued' END,
 			reason = CASE WHEN attempts + 1 >= ? THEN ? ELSE '임대 만료' END,
 			lease_token = NULL, lease_until = NULL
 		WHERE status = 'running' AND lease_until <= ?`,
-		s.opts.MaxAttempts, s.opts.MaxAttempts, exhausted, now.UnixNano())
+		s.opts.MaxAttempts, s.opts.MaxAttempts, s.opts.MaxAttempts, exhausted, now.UnixNano())
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx,
-		`UPDATE jobs SET status = 'failed', reason = 'expired' WHERE status = 'queued' AND expires_at <= ?`,
+		`UPDATE jobs SET status = 'failed', reason = 'expired', finished_at = expires_at WHERE status = 'queued' AND expires_at <= ?`,
 		now.UnixNano())
 	return err
 }
@@ -153,10 +218,10 @@ func (s *Store) Create(ctx context.Context, req api.JobRequest, key string) (str
 		}
 		id = rand.Text()
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO jobs (id, idempotency_key, request_hash, model, system, prompt, json_schema, status, created_at, expires_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+			INSERT INTO jobs (id, idempotency_key, request_hash, model, system, prompt, json_schema, status, created_at, queued_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
 			id, sql.NullString{String: key, Valid: key != ""}, hash, req.Model, req.System, req.Prompt, []byte(req.JSONSchema),
-			now.UnixNano(), now.Add(s.opts.TTL).UnixNano())
+			now.UnixNano(), now.UnixNano(), now.Add(s.opts.TTL).UnixNano())
 		return err
 	})
 	if err != nil {
@@ -187,8 +252,8 @@ func (s *Store) Get(ctx context.Context, id string) (api.Job, error) {
 	return job, err
 }
 
-// Claim 은 가장 오래된 queued 작업을 임대. 없으면 nil.
-func (s *Store) Claim(ctx context.Context) (*api.Claim, State, error) {
+// Claim 은 가장 오래된 queued 작업을 워커에 임대. 없으면 nil.
+func (s *Store) Claim(ctx context.Context, workerID string) (*api.Claim, State, error) {
 	var claim *api.Claim
 	var state State
 	err := s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
@@ -204,6 +269,12 @@ func (s *Store) Claim(ctx context.Context) (*api.Claim, State, error) {
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO attempts (job_id, worker_name, started_at)
+			VALUES (?, COALESCE((SELECT name FROM workers WHERE id = ?), ''), ?)`,
+			c.ID, workerID, now.UnixNano()); err != nil {
 			return err
 		}
 		c.Request.JSONSchema = jsonSchema
@@ -238,7 +309,7 @@ func (s *Store) Heartbeat(ctx context.Context, id, token string) error {
 
 func (s *Store) Finish(ctx context.Context, id, token string, o api.Outcome) (State, error) {
 	var state State
-	err := s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
+	err := s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
 		err := tx.QueryRowContext(ctx,
 			`SELECT model, attempts FROM jobs WHERE id = ? AND status = 'running' AND lease_token = ?`, id, token).
 			Scan(&state.Model, &state.Attempts)
@@ -270,10 +341,20 @@ func (s *Store) Finish(ctx context.Context, id, token string, o api.Outcome) (St
 		default:
 			return fmt.Errorf("unknown outcome kind %q", o.Kind)
 		}
+		var finished sql.NullInt64
+		if state.Status != api.Queued {
+			finished = sql.NullInt64{Int64: now.UnixNano(), Valid: true}
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE attempts SET ended_at = ?, kind = ?, reason = ?, input_tokens = ?, output_tokens = ?
+			WHERE job_id = ? AND ended_at IS NULL`,
+			now.UnixNano(), o.Kind, truncate(o.Reason, 500), max(o.InputTokens, 0), max(o.OutputTokens, 0), id); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `
-			UPDATE jobs SET status = ?, attempts = ?, result = ?, structured_output = ?, reason = ?,
+			UPDATE jobs SET status = ?, attempts = ?, finished_at = ?, result = ?, structured_output = ?, reason = ?,
 				lease_token = NULL, lease_until = NULL
-			WHERE id = ?`, state.Status, state.Attempts, result, structured, reason, id)
+			WHERE id = ?`, state.Status, state.Attempts, finished, result, structured, reason, id)
 		return err
 	})
 	if err != nil {
