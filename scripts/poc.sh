@@ -19,7 +19,7 @@ CALLER_TOKEN=$(openssl rand -hex 24)
 WORKER_TOKEN=$(openssl rand -hex 24)
 ADMIN_TOKEN=$(openssl rand -hex 24)
 export SQUIDWARD_CALLER_TOKEN=$CALLER_TOKEN SQUIDWARD_WORKER_TOKEN=$WORKER_TOKEN SQUIDWARD_ADMIN_TOKEN=$ADMIN_TOKEN
-SCENARIOS="a b c d e f g h i j k l m n"
+SCENARIOS="a b c d e f g h i j k l m n o p q r s"
 GROUPS_PIDS=()
 
 descendants() {
@@ -34,9 +34,21 @@ descendants() {
 track() { ps -o lstart= -p "$1" >"$T/pids/$1" 2>/dev/null; }
 ours() { [ "$(ps -o lstart= -p "$1" 2>/dev/null)" = "$(cat "$T/pids/$1")" ]; }
 
+# 이 스크립트가 등록한 launchd 서비스만 해제. 이름은 T 아래에 남은 plist 파일명.
+unload_services() {
+	local plist
+	for plist in "$T"/*/sq/*.plist; do
+		[ -e "$plist" ] && launchctl bootout "gui/$(id -u)/$(basename "$plist" .plist)" 2>/dev/null
+	done
+}
+
 cleanup() {
 	local f pid child alive i
-	for pid in ${GROUPS_PIDS[@]+"${GROUPS_PIDS[@]}"}; do kill "$pid" 2>/dev/null; done
+	for pid in ${GROUPS_PIDS[@]+"${GROUPS_PIDS[@]}"}; do
+		for child in $(descendants "$pid"); do track "$child"; done
+		kill "$pid" 2>/dev/null
+	done
+	unload_services
 	for f in "$T"/pids/*; do
 		[ -e "$f" ] || continue
 		pid=${f##*/}
@@ -79,7 +91,7 @@ start_server() { # 추가 플래그
 start_worker() { # 이름, HOME, 추가 플래그
 	local name=$1 home=$2
 	shift 2
-	HOME=$home "$BIN" worker --server "$URL" --timeout 90s "$@" >"$D/$name.log" 2>&1 &
+	HOME=$home SQUIDWARD_HOME=$D/sq-$name "$BIN" worker run --server "$URL" --timeout 90s "$@" >"$D/$name.log" 2>&1 &
 	WORKER_PID=$!
 	track "$WORKER_PID"
 }
@@ -334,6 +346,99 @@ group_admin() { # m, n
 	report n $? "UI 취소 $canceled 뒤 $before, UI 다시 실행 $retried 뒤 status=$(field .status), 상세의 이력 $(grep -c 'data-label="회차"' <<<"$page")회"
 }
 
+# 백그라운드 워커 명령. 환경 변수 토큰 없이 저장된 설정만 사용.
+svc() { env -u SQUIDWARD_WORKER_TOKEN SQUIDWARD_HOME="$D/sq" "$BIN" worker "$@"; }
+# 등록된 서비스의 launchctl print 항목. 등록이 없으면 빈 값
+svc_print() { launchctl print "gui/$(id -u)/$SVC_LABEL" 2>/dev/null | sed -n "s/^	$1 = //p"; }
+svc_loaded() { launchctl print "gui/$(id -u)/$SVC_LABEL" >/dev/null 2>&1; }
+
+group_service() { # o, p, q, r, s
+	if [ "$(uname)" != Darwin ]; then
+		for s in o p q r s; do echo "SKIP $s: macOS 아님" >"$T/result.$s"; done
+		return
+	fi
+	start_server
+	local setup_code start_code status_code status pid new_pid i leaked
+	echo "$WORKER_TOKEN" | svc setup --server "$URL" --name poc-service >"$D/setup.out" 2>&1
+	setup_code=$?
+	svc start >"$D/start.out" 2>&1
+	start_code=$?
+	SVC_LABEL=$(basename "$D"/sq/*.plist .plist)
+	cat "$D/setup.out" "$D/start.out"
+	submit "$(job 'Reply with exactly the word pong.')"
+	await "$ID"
+	status=$(svc status 2>&1)
+	status_code=$?
+	echo "$status"
+	leaked=$(cat "$D"/sq/*.log "$D"/sq/state.json "$D"/sq/*.plist | grep -cE "$WORKER_TOKEN|exactly the word|pong")
+	[ "$setup_code $start_code $(field .status) $status_code $leaked" = "0 0 succeeded 0 0" ]
+	report o $? "setup=$setup_code, start=$start_code, 작업=$(field .status), status=$status_code '$(head -1 <<<"$status")', plist·상태·로그의 토큰·프롬프트 ${leaked}줄"
+
+	pid=$(svc_print pid)
+	kill -9 "$pid"
+	new_pid=
+	for i in $(seq 200); do
+		new_pid=$(svc_print pid)
+		[ -n "$new_pid" ] && [ "$new_pid" != "$pid" ] && svc status >/dev/null 2>&1 && break
+		sleep 0.1
+	done
+	svc status >"$D/status.out" 2>&1
+	status_code=$?
+	[ -n "$new_pid" ] && [ "$new_pid" != "$pid" ] && [ "$status_code" = 0 ]
+	report p $? "kill -9 뒤 pid $pid -> ${new_pid:-없음}, status=$status_code"
+
+	# 작업 실행 중의 정지는 작업 반납까지 확인.
+	submit "$(job 'Write a 2000 word story about a lighthouse.')"
+	for i in $(seq 100); do
+		[ "$(jq -r '.job_id // empty' "$D/sq/state.json")" = "$ID" ] && break
+		sleep 0.1
+	done
+	wait_child "$new_pid"
+	svc stop >"$D/stop.out" 2>&1
+	local stop_code=$? loaded=no alive=no again returned
+	returned=$(db "select status || ' ' || attempts from jobs where id='$ID'")
+	db "delete from jobs where id='$ID'"
+	cat "$D/stop.out"
+	svc_loaded && loaded=yes
+	kill -0 "$new_pid" 2>/dev/null && alive=yes
+	again=$(svc stop 2>&1)
+	local again_code=$?
+	[ "$stop_code $loaded $alive $again_code $returned" = "0 no no 0 queued 0" ] && [ ! -e "$D/sq/$SVC_LABEL.plist" ] && grep -q '실행 중이 아님' <<<"$again"
+	report q $? "실행 중 stop=$stop_code, 작업(상태 차감)=$returned, 등록=$loaded, 프로세스=$alive, plist=$([ -e "$D/sq/$SVC_LABEL.plist" ] && echo 남음 || echo 없음), 다시 stop=$again_code '$again'"
+
+	mkdir "$D/home"
+	local out
+	out=$(HOME=$D/home svc start 2>&1)
+	start_code=$?
+	echo "$out"
+	loaded=no
+	svc_loaded && loaded=yes
+	[ "$start_code $loaded" = "1 no" ] && grep -q 'claude auth login' <<<"$out" && [ ! -e "$D/sq/$SVC_LABEL.plist" ]
+	report r $? "로그아웃 HOME 의 start=$start_code, 등록=$loaded, 출력='$(tr '\n' ' ' <<<"$out")'"
+
+	svc start >"$D/start.out" 2>&1 || { report s 1 "재시작 실패: $(cat "$D/start.out")"; return; }
+	local addr=${URL#http://}
+	kill "$SERVER_PID"
+	wait "$SERVER_PID" 2>/dev/null
+	SQUIDWARD_WORKER_TOKEN=$(openssl rand -hex 24) start_server --addr "$addr"
+	for i in $(seq 200); do
+		[ -z "$(svc_print pid)" ] && break
+		sleep 0.1
+	done
+	# launchd 의 재시작 간격(10초)보다 오래 지켜봄.
+	sleep 12
+	pid=$(svc_print pid)
+	local runs
+	runs=$(svc_print runs)
+	status=$(svc status 2>&1)
+	status_code=$?
+	echo "$status"
+	svc logs | tail -3
+	[ -z "$pid" ] && [ "$runs" = 1 ] && [ "$status_code" = 1 ] && grep -q '워커 멈춤: 서버가 워커 토큰을 거절' <<<"$status"
+	report s $? "토큰 거절 뒤 pid=${pid:-없음}, launchd 실행 ${runs}회, status=$status_code '$(head -1 <<<"$status")'"
+	svc stop >/dev/null 2>&1
+}
+
 # ---- 실행 ----
 
 START=$(date +%s)
@@ -359,16 +464,16 @@ run_wave() { # 그룹 이름. claude 동시 실행 4개 이하가 되도록 묶�
 
 run_wave basic schema offline kill
 run_wave model logout tools mention
-run_wave admin
+run_wave admin service
 
 failed=0
 for s in $SCENARIOS; do
 	if [ -f "$T/result.$s" ]; then cat "$T/result.$s"; else echo "FAIL $s: 결과 없음"; fi
-	grep -q '^PASS' "$T/result.$s" 2>/dev/null || failed=$((failed + 1))
+	grep -qE '^(PASS|SKIP)' "$T/result.$s" 2>/dev/null || failed=$((failed + 1))
 done
 echo "실패 ${failed}건, 전체 $(($(date +%s) - START))초"
 if [ "$failed" != 0 ]; then
-	for log in "$T"/*/*.log; do
+	for log in "$T"/*/*.log "$T"/*/sq/*.log; do
 		[ -e "$log" ] || continue
 		mkdir -p "$FAILED_LOGS"
 		cp "$log" "$FAILED_LOGS/$(basename "$(dirname "$log")")-${log##*/}"
