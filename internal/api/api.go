@@ -1,4 +1,4 @@
-// Package api 는 서버와 워커가 공유하는 요청·응답 타입.
+// Package api 는 서버, 워커, 작업 세션이 공유하는 요청·응답 타입.
 package api
 
 import (
@@ -6,8 +6,19 @@ import (
 	"time"
 )
 
+// Target 은 작업을 처리하는 곳. 서로의 작업은 가져가지 않음.
+type Target string
+
+const (
+	TargetWorker Target = "worker"
+	// TargetSession 은 사용자가 열어 둔 Claude Code 세션. Prompt 만 사용.
+	TargetSession Target = "session"
+)
+
 type JobRequest struct {
-	Model      string          `json:"model"`
+	// 빈 Target 은 TargetWorker.
+	Target     Target          `json:"target,omitempty"`
+	Model      string          `json:"model,omitempty"`
 	System     string          `json:"system,omitempty"`
 	Prompt     string          `json:"prompt"`
 	JSONSchema json.RawMessage `json:"json_schema,omitempty"`

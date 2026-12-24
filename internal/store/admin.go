@@ -21,6 +21,7 @@ const (
 // JobSummary 는 본문을 뺀 작업 정보. 진행 중인 작업의 FinishedAt 은 빈 값.
 type JobSummary struct {
 	ID       string
+	Target   api.Target
 	Model    string
 	Status   api.Status
 	Attempts int
@@ -47,10 +48,16 @@ type JobDetail struct {
 	History          []Attempt
 }
 
+// Backlog 의 Oldest 는 가장 오래 기다린 작업의 QueuedAt.
+type Backlog struct {
+	Count  int
+	Oldest time.Time
+}
+
 type Overview struct {
 	Counts map[api.Status]int
-	// OldestQueued 는 가장 오래 기다린 queued 작업의 QueuedAt. 없으면 빈 값.
-	OldestQueued time.Time
+	// Queued 는 대상별 대기 작업. 대기 작업이 없는 대상은 항목 없음.
+	Queued       map[api.Target]Backlog
 	Workers      []Worker
 	RecentFailed []JobSummary
 }
@@ -74,11 +81,9 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		var oldest sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `SELECT min(queued_at) FROM jobs WHERE status = 'queued'`).Scan(&oldest); err != nil {
+		if o.Queued, err = backlogs(ctx, tx); err != nil {
 			return err
 		}
-		o.OldestQueued = fromNanos(oldest)
 		if o.Workers, err = s.workers(ctx, tx); err != nil {
 			return err
 		}
@@ -86,6 +91,26 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 		return err
 	})
 	return o, err
+}
+
+func backlogs(ctx context.Context, tx *sql.Tx) (map[api.Target]Backlog, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT target, count(*), min(queued_at) FROM jobs WHERE status = 'queued' GROUP BY target`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	queued := map[api.Target]Backlog{}
+	for rows.Next() {
+		var target api.Target
+		var b Backlog
+		var oldest sql.NullInt64
+		if err := rows.Scan(&target, &b.Count, &oldest); err != nil {
+			return nil, err
+		}
+		b.Oldest = fromNanos(oldest)
+		queued[target] = b
+	}
+	return queued, rows.Err()
 }
 
 // List 는 최신순 한 쪽. status 가 비면 전체, page 는 1부터. more 는 다음 쪽 존재 여부.
@@ -107,7 +132,7 @@ func (s *Store) List(ctx context.Context, status api.Status, page int) (jobs []J
 
 func summaries(ctx context.Context, tx *sql.Tx, clause string, args ...any) ([]JobSummary, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, model, status, attempts, reason, created_at, queued_at, finished_at FROM jobs `+clause, args...)
+		`SELECT id, target, model, status, attempts, reason, created_at, queued_at, finished_at FROM jobs `+clause, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +141,7 @@ func summaries(ctx context.Context, tx *sql.Tx, clause string, args ...any) ([]J
 	for rows.Next() {
 		var j JobSummary
 		var created, queued, finished sql.NullInt64
-		if err := rows.Scan(&j.ID, &j.Model, &j.Status, &j.Attempts, &j.Reason, &created, &queued, &finished); err != nil {
+		if err := rows.Scan(&j.ID, &j.Target, &j.Model, &j.Status, &j.Attempts, &j.Reason, &created, &queued, &finished); err != nil {
 			return nil, err
 		}
 		j.CreatedAt, j.QueuedAt, j.FinishedAt = fromNanos(created), fromNanos(queued), fromNanos(finished)
@@ -144,7 +169,7 @@ func (s *Store) Detail(ctx context.Context, id string) (JobDetail, error) {
 			Scan(&d.Request.System, &d.Request.Prompt, &schema, &expires, &result, &structured); err != nil {
 			return err
 		}
-		d.Request.Model, d.Request.JSONSchema = d.Model, schema
+		d.Request.Target, d.Request.Model, d.Request.JSONSchema = d.Target, d.Model, schema
 		d.ExpiresAt, d.StructuredOutput = fromNanos(expires), structured
 		if result.Valid {
 			d.Result = &result.String

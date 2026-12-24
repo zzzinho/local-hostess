@@ -2,6 +2,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -41,6 +42,7 @@ type Store struct {
 
 // State 는 로그에 남겨도 되는 작업 정보. Status 는 Finish 에서만 설정.
 type State struct {
+	Target api.Target
 	Model  string
 	Status api.Status
 	// Attempts 는 차감된 시도 횟수.
@@ -48,13 +50,14 @@ type State struct {
 }
 
 // schemaVersion 은 PRAGMA user_version 값. 이전 기능이 없어 다른 버전의 파일은 거절.
-const schemaVersion = 1
+const schemaVersion = 2
 
 const schema = `
 CREATE TABLE jobs (
 	id                TEXT PRIMARY KEY,
 	idempotency_key   TEXT UNIQUE,
 	request_hash      TEXT NOT NULL,
+	target            TEXT NOT NULL CHECK (target IN ('worker','session')),
 	model             TEXT NOT NULL,
 	system            TEXT NOT NULL,
 	prompt            TEXT NOT NULL,
@@ -196,6 +199,8 @@ func (s *Store) sweep(ctx context.Context, tx *sql.Tx, now time.Time) error {
 }
 
 func (s *Store) Create(ctx context.Context, req api.JobRequest, key string) (string, error) {
+	// 생략과 명시를 같은 요청으로 비교.
+	req.Target = cmp.Or(req.Target, api.TargetWorker)
 	body, err := json.Marshal(req)
 	if err != nil {
 		return "", err
@@ -218,9 +223,9 @@ func (s *Store) Create(ctx context.Context, req api.JobRequest, key string) (str
 		}
 		id = rand.Text()
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO jobs (id, idempotency_key, request_hash, model, system, prompt, json_schema, status, created_at, queued_at, expires_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
-			id, sql.NullString{String: key, Valid: key != ""}, hash, req.Model, req.System, req.Prompt, []byte(req.JSONSchema),
+			INSERT INTO jobs (id, idempotency_key, request_hash, target, model, system, prompt, json_schema, status, created_at, queued_at, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+			id, sql.NullString{String: key, Valid: key != ""}, hash, req.Target, req.Model, req.System, req.Prompt, []byte(req.JSONSchema),
 			now.UnixNano(), now.UnixNano(), now.Add(s.opts.TTL).UnixNano())
 		return err
 	})
@@ -252,8 +257,8 @@ func (s *Store) Get(ctx context.Context, id string) (api.Job, error) {
 	return job, err
 }
 
-// Claim 은 가장 오래된 queued 작업을 워커에 임대. 없으면 nil.
-func (s *Store) Claim(ctx context.Context, workerID string) (*api.Claim, State, error) {
+// Claim 은 target 의 가장 오래된 queued 작업을 임대. 없으면 nil.
+func (s *Store) Claim(ctx context.Context, target api.Target, workerID string) (*api.Claim, State, error) {
 	var claim *api.Claim
 	var state State
 	err := s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
@@ -261,10 +266,10 @@ func (s *Store) Claim(ctx context.Context, workerID string) (*api.Claim, State, 
 		var jsonSchema []byte
 		err := tx.QueryRowContext(ctx, `
 			UPDATE jobs SET status = 'running', lease_token = ?, lease_until = ?
-			WHERE id = (SELECT id FROM jobs WHERE status = 'queued' ORDER BY created_at, rowid LIMIT 1)
-			RETURNING id, model, system, prompt, json_schema, attempts`,
-			c.LeaseToken, now.Add(s.opts.Lease).UnixNano()).
-			Scan(&c.ID, &c.Request.Model, &c.Request.System, &c.Request.Prompt, &jsonSchema, &state.Attempts)
+			WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND target = ? ORDER BY created_at, rowid LIMIT 1)
+			RETURNING id, target, model, system, prompt, json_schema, attempts`,
+			c.LeaseToken, now.Add(s.opts.Lease).UnixNano(), target).
+			Scan(&c.ID, &c.Request.Target, &c.Request.Model, &c.Request.System, &c.Request.Prompt, &jsonSchema, &state.Attempts)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -278,7 +283,7 @@ func (s *Store) Claim(ctx context.Context, workerID string) (*api.Claim, State, 
 			return err
 		}
 		c.Request.JSONSchema = jsonSchema
-		state.Model = c.Request.Model
+		state.Target, state.Model = c.Request.Target, c.Request.Model
 		claim = &c
 		return nil
 	})
@@ -311,8 +316,8 @@ func (s *Store) Finish(ctx context.Context, id, token string, o api.Outcome) (St
 	var state State
 	err := s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
 		err := tx.QueryRowContext(ctx,
-			`SELECT model, attempts FROM jobs WHERE id = ? AND status = 'running' AND lease_token = ?`, id, token).
-			Scan(&state.Model, &state.Attempts)
+			`SELECT target, model, attempts FROM jobs WHERE id = ? AND status = 'running' AND lease_token = ?`, id, token).
+			Scan(&state.Target, &state.Model, &state.Attempts)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrLeaseLost
 		}

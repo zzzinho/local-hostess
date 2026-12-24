@@ -171,15 +171,21 @@ type overviewPage struct {
 	RecentFailed []jobRow
 }
 
+// waiting 은 대기 작업이 없으면 빈 문자열.
+func waiting(b store.Backlog, now time.Time) string {
+	if b.Count == 0 {
+		return ""
+	}
+	return fmt.Sprintf("대기 작업 %d개, 가장 오래된 것 %s", b.Count, span(now.Sub(b.Oldest)))
+}
+
 func overviewOf(o store.Overview, now time.Time) overviewPage {
 	p := overviewPage{RecentFailed: jobsOf(o.RecentFailed, now)}
 	for _, w := range o.Workers {
 		p.Workers = append(p.Workers, workerOf(w, now))
 	}
 	p.Headline, p.Level = headline(p.Workers)
-	if n := o.Counts[api.Queued]; n > 0 {
-		p.Waiting = fmt.Sprintf("대기 작업 %d개, 가장 오래된 것 %s", n, span(now.Sub(o.OldestQueued)))
-	}
+	p.Waiting = waiting(o.Queued[api.TargetWorker], now)
 	for _, s := range []api.Status{api.Queued, api.Running, api.Succeeded, api.Failed} {
 		p.Counts = append(p.Counts, statusCount{Status: string(s), Label: statusLabels[s], Count: o.Counts[s]})
 	}
