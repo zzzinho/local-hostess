@@ -15,11 +15,13 @@ BIN=$T/squidward
 mkdir -p "$T/pids" "$T/tmp"
 # 워커의 작업 디렉터리를 T 아래에 두어 kill -9 된 워커의 잔여물도 함께 삭제.
 export TMPDIR=$T/tmp
+# 호출 프로그램 둘. 대부분의 시나리오는 blog 의 토큰인 CALLER_TOKEN 만 사용.
 CALLER_TOKEN=$(openssl rand -hex 24)
+REPORT_TOKEN=$(openssl rand -hex 24)
 WORKER_TOKEN=$(openssl rand -hex 24)
 ADMIN_TOKEN=$(openssl rand -hex 24)
-export SQUIDWARD_CALLER_TOKEN=$CALLER_TOKEN SQUIDWARD_WORKER_TOKEN=$WORKER_TOKEN SQUIDWARD_ADMIN_TOKEN=$ADMIN_TOKEN
-SCENARIOS="a b c d e f g h i j k l m n o p q r s t u v w"
+export SQUIDWARD_CALLER_TOKENS=blog=$CALLER_TOKEN,report=$REPORT_TOKEN SQUIDWARD_WORKER_TOKEN=$WORKER_TOKEN SQUIDWARD_ADMIN_TOKEN=$ADMIN_TOKEN
+SCENARIOS="a b c d e f g h i j k l m n o p q r s t u v w x y z"
 GROUPS_PIDS=()
 
 descendants() {
@@ -114,10 +116,10 @@ submit() { # 본문, 추가 curl 인자
 
 job() { jq -nc --arg m "${2:-$MODEL}" --arg p "$1" '{model:$m,prompt:$p}'; }
 
-await() { # 작업 ID. 완료까지 long poll
+await() { # 작업 ID, 호출자 토큰. 완료까지 long poll
 	local i
 	for i in 1 2 3 4; do
-		call GET "/v1/jobs/$1?wait=30" "$CALLER_TOKEN" ""
+		call GET "/v1/jobs/$1?wait=30" "${2:-$CALLER_TOKEN}" ""
 		case $(field .status) in succeeded | failed) return ;; esac
 	done
 }
@@ -181,7 +183,7 @@ group_basic() { # a, g, h, j, l
 	report j $? "같은 키 재등록 $same_code, 같은 ID=$([ "$same" = "$id" ] && echo yes || echo no), 다른 내용 $CODE, 작업 $(db 'select count(*) from jobs')건"
 
 	local hits
-	hits=$(cat "$D/server.log" "$D/w.log" | grep -ciE "exactly the word|pong|$CALLER_TOKEN|$WORKER_TOKEN|$ADMIN_TOKEN")
+	hits=$(cat "$D/server.log" "$D/w.log" | grep -ciE "exactly the word|pong|$CALLER_TOKEN|$REPORT_TOKEN|$WORKER_TOKEN|$ADMIN_TOKEN")
 	[ "$hits" = 0 ] && grep -q "job reported" "$D/w.log"
 	report l $? "서버·워커 로그 $(cat "$D/server.log" "$D/w.log" | wc -l | tr -d ' ')줄 중 프롬프트·결과·토큰이 있는 줄 ${hits}개"
 }
@@ -500,6 +502,54 @@ group_session() { # t, u, v, w
 	report v $? "claude 종료 뒤 작업(상태 차감 시도)=$(state_of "$id"), 마지막 시도=$released"
 }
 
+# 다른 호출자의 작업 조회가 없는 작업의 조회와 상태 코드, 본문까지 같은지 확인.
+hidden_from() { # 호출자 토큰, 남의 작업 ID
+	local missing
+	call GET /v1/jobs/none "$1" ""
+	missing="$CODE $BODY"
+	call GET "/v1/jobs/$2?wait=30" "$1" ""
+	[ "$CODE" = 404 ] && [ "$CODE $BODY" = "$missing" ]
+}
+
+group_callers() { # x, y, z
+	start_server
+	local first second other first_key other_key queued
+	submit "$(job 'Reply with exactly the word apple.')" -H 'Idempotency-Key: poc-x'
+	first=$ID first_key=$CODE
+	submit "$(job 'Reply with exactly the word cherry.')"
+	second=$ID
+	call POST /v1/jobs "$REPORT_TOKEN" "$(job 'Reply with exactly the word banana.')" -H 'Idempotency-Key: poc-x'
+	other=$(field .id) other_key=$CODE
+
+	kill "$SERVER_PID"
+	wait "$SERVER_PID" 2>/dev/null
+	start_server
+	queued=$(db "select group_concat(caller || ' ' || status, ', ') from (select * from jobs order by rowid)")
+	call GET "/v1/jobs/$other" "$REPORT_TOKEN" ""
+	[ "$queued" = "blog queued, blog queued, report queued" ] && [ "$(field .status)" = queued ]
+	report x $? "서버 재시작 뒤 작업=$queued, report 의 조회 status=$(field .status)"
+
+	start_worker w "$HOME"
+	local apple cherry banana order
+	await "$first"
+	apple=$(field .result)
+	await "$second"
+	cherry=$(field .result)
+	await "$other" "$REPORT_TOKEN"
+	banana=$(field .result)
+	order=$(sed -n 's/.*msg="job claimed".* caller=\([a-z]*\).*/\1/p' "$D/server.log" | tr '\n' ' ')
+	[ "$first_key $other_key" = "202 202" ] && [ "$first" != "$other" ] &&
+		grep -qi apple <<<"$apple" && grep -qi cherry <<<"$cherry" && grep -qi banana <<<"$banana" &&
+		[ "$order" = "blog report blog " ]
+	report y $? "같은 멱등 키 $first_key/$other_key, 다른 ID=$([ "$first" != "$other" ] && echo yes || echo no), blog=$(tr '\n' ' ' <<<"$apple $cherry"), report=$(tr '\n' ' ' <<<"$banana"), 배정 순서=$order"
+
+	local blog_sees=hidden report_sees=hidden
+	hidden_from "$CALLER_TOKEN" "$other" || blog_sees=visible
+	hidden_from "$REPORT_TOKEN" "$first" || report_sees=visible
+	[ "$blog_sees $report_sees" = "hidden hidden" ]
+	report z $? "완료된 상대 작업의 조회: blog=$blog_sees, report=$report_sees, 응답 $CODE $BODY"
+}
+
 # ---- 실행 ----
 
 START=$(date +%s)
@@ -525,7 +575,7 @@ run_wave() { # 그룹 이름. claude 동시 실행 4개 이하가 되도록 묶�
 
 run_wave basic schema offline kill
 run_wave model logout tools mention
-run_wave admin service session
+run_wave admin service session callers
 
 failed=0
 for s in $SCENARIOS; do
