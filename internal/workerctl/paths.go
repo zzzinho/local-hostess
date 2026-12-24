@@ -63,6 +63,18 @@ func ensureDir(dir string) error {
 	return os.Chmod(dir, 0o700)
 }
 
+// createPrivate 은 내용을 두고 파일만 0600 으로 준비.
+func createPrivate(path string) error {
+	if err := ensureDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 // writeFile 은 읽는 쪽이 반쯤 쓴 내용을 보지 않도록 임시 파일 뒤 rename. 권한은 0600.
 func writeFile(path string, data []byte) error {
 	if err := ensureDir(filepath.Dir(path)); err != nil {

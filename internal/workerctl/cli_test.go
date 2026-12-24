@@ -267,6 +267,9 @@ func TestStartRegistersWithoutSecrets(t *testing.T) {
 	if err != nil || !strings.Contains(text, "서버 접속 확인") {
 		t.Fatalf("start = %v\n%s", err, text)
 	}
+	if st, err := os.Stat(w.cli.Paths.CrashLog()); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("crash log = %v, %v", st, err)
+	}
 	spec := w.installed[0]
 	want := []string{"/opt/bin/squidward", "worker", "run", "--service", "--claude=/opt/bin/claude"}
 	if strings.Join(spec.Args, " ") != strings.Join(want, " ") || spec.Env["PATH"] != "/usr/bin:/bin" || spec.Env[homeEnv] != w.cli.Paths.Home {

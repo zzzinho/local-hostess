@@ -143,7 +143,7 @@ func workerProblems(f facts) []problem {
 			problems = append(problems, problem{reason: "워커의 마지막 서버 요청 실패", fix: "squidward worker logs"})
 		}
 		return problems
-	case st != nil && st.State == api.Stopped:
+	case st != nil && st.State == api.Stopped && st.Cause != worker.CauseShutdown:
 		p := problem{reason: "워커 멈춤: " + st.Reason, restart: true}
 		switch st.Cause {
 		case worker.CauseToken:
@@ -152,7 +152,7 @@ func workerProblems(f facts) []problem {
 			p.fix = "claude auth login"
 		}
 		return []problem{p}
-	case st != nil:
+	case st != nil && st.State != api.Stopped:
 		reason := "워커가 비정상 종료. 상태 파일만 남음"
 		if f.service != nil && f.service.Loaded && st.Service {
 			reason += " (launchd 가 다시 시작할 수 있음)"

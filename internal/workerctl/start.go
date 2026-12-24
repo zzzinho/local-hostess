@@ -73,7 +73,8 @@ func (c *CLI) start(ctx context.Context, bin string) error {
 		Env:      c.serviceEnv(),
 		ErrorLog: c.Paths.CrashLog(),
 	}
-	if err := ensureDir(c.Paths.Dir); err != nil {
+	// launchd 가 만들면 0644 라 먼저 소유자 전용으로 만듦.
+	if err := createPrivate(c.Paths.CrashLog()); err != nil {
 		return err
 	}
 	if err := c.Service.Install(ctx, spec); err != nil {

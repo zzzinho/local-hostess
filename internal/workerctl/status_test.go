@@ -46,6 +46,8 @@ func TestEvaluate(t *testing.T) {
 			stopped(worker.CauseToken, "서버가 워커 토큰을 거절")(f)
 			f.ping = errTokenRejected
 		}, headline: "워커 멈춤: 서버가 워커 토큰을 거절", fixes: []string{"squidward worker setup", "squidward worker start"}},
+		{name: "stop 이나 종료 신호로 멈춘 것은 실행 중이 아님", change: stopped(worker.CauseShutdown, "워커 종료"),
+			headline: "워커가 실행 중이 아님", fixes: []string{"squidward worker start"}},
 		{name: "죽었는데 상태 파일만 남음", change: func(f *facts) { f.alive, f.service = false, &service.Info{} },
 			headline: "상태 파일만 남음", fixes: []string{"squidward worker start"}},
 		{name: "실행한 적 없음", change: func(f *facts) { f.alive, f.state = false, nil },
