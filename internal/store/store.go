@@ -1,4 +1,4 @@
-// Package store 는 작업 테이블과 상태 전이를 소유. SQL 은 이 패키지에만 위치.
+// Package store 는 작업 테이블과 상태 전이, 호출자 키를 소유. SQL 은 이 패키지에만 위치.
 package store
 
 import (
@@ -111,6 +111,15 @@ CREATE TABLE workers (
 	state_until      INTEGER,
 	reason           TEXT NOT NULL,
 	last_seen        INTEGER NOT NULL
+);
+CREATE TABLE keys (
+	id           TEXT PRIMARY KEY,
+	caller       TEXT NOT NULL,
+	hash         TEXT NOT NULL UNIQUE,
+	hint         TEXT NOT NULL,
+	created_at   INTEGER NOT NULL,
+	last_used_at INTEGER,
+	revoked_at   INTEGER
 );`
 
 func Open(path string, opts Options) (*Store, error) {

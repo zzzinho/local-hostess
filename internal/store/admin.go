@@ -151,7 +151,7 @@ func (s *Store) List(ctx context.Context, f Filter, page int) (jobs []JobSummary
 	return jobs, more, err
 }
 
-// Callers 는 작업이 남아 있는 호출자. 설정에서 뺀 호출자도 포함. 이름순.
+// Callers 는 작업이 남아 있는 호출자. 키를 폐기한 호출자도 포함. 이름순.
 func (s *Store) Callers(ctx context.Context) ([]api.Caller, error) {
 	var callers []api.Caller
 	err := s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
