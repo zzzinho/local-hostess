@@ -67,7 +67,7 @@ func (r Runner) Run(ctx context.Context, req api.JobRequest) llm.Result {
 	}
 
 	stdout, stderr, err := r.exec(ctx, cwd, strings.NewReader(prompt), args...)
-	if ctx.Err() != nil {
+	if err != nil && ctx.Err() != nil {
 		return llm.Result{Verdict: llm.Transient, Reason: "실행 시간 상한 초과 또는 중단"}
 	}
 	var notStarted *startError

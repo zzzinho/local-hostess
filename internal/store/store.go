@@ -37,7 +37,7 @@ type Store struct {
 	opts Options
 }
 
-// State 는 로그에 남겨도 되는 작업 정보.
+// State 는 로그에 남겨도 되는 작업 정보. Status 는 Finish 에서만 설정.
 type State struct {
 	Model  string
 	Status api.Status
@@ -104,15 +104,11 @@ func (s *Store) tx(ctx context.Context, fn func(tx *sql.Tx, now time.Time) error
 	if err := s.sweep(ctx, tx, now); err != nil {
 		return fmt.Errorf("sweep: %w", err)
 	}
-	fnErr := fn(tx, now)
-	// 거절된 요청이어도 sweep 결과는 유지. fn 은 오류를 내기 전에 쓰지 않음.
-	if fnErr != nil && !errors.Is(fnErr, ErrLeaseLost) && !errors.Is(fnErr, ErrNotFound) && !errors.Is(fnErr, ErrKeyConflict) {
-		return fnErr
-	}
-	if err := tx.Commit(); err != nil {
+	// 거절 시에는 sweep 도 되돌림. 다음 호출이 같은 결과로 다시 반영.
+	if err := fn(tx, now); err != nil {
 		return err
 	}
-	return fnErr
+	return tx.Commit()
 }
 
 func (s *Store) sweep(ctx context.Context, tx *sql.Tx, now time.Time) error {
@@ -211,7 +207,7 @@ func (s *Store) Claim(ctx context.Context) (*api.Claim, State, error) {
 			return err
 		}
 		c.Request.JSONSchema = jsonSchema
-		state.Model, state.Status = c.Request.Model, api.Running
+		state.Model = c.Request.Model
 		claim = &c
 		return nil
 	})
