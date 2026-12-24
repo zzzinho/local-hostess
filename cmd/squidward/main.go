@@ -10,17 +10,14 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/zzzinho/squidward/internal/admin"
-	"github.com/zzzinho/squidward/internal/claude"
 	"github.com/zzzinho/squidward/internal/server"
 	"github.com/zzzinho/squidward/internal/store"
-	"github.com/zzzinho/squidward/internal/worker"
+	"github.com/zzzinho/squidward/internal/workerctl"
 )
 
 const (
@@ -31,7 +28,9 @@ const (
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "squidward:", err)
+		if !workerctl.Reported(err) {
+			fmt.Fprintln(os.Stderr, "squidward:", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -45,10 +44,14 @@ func run(args []string) error {
 		case "server":
 			return runServer(ctx, args[1:], log)
 		case "worker":
-			return runWorker(ctx, args[1:], log)
+			cli, err := workerctl.New()
+			if err != nil {
+				return err
+			}
+			return cli.Command(ctx, args[1:])
 		}
 	}
-	return errors.New("usage: squidward server|worker [flags]")
+	return errors.New("usage: squidward server [flags] | squidward worker <command>")
 }
 
 func runServer(ctx context.Context, args []string, log *slog.Logger) error {
@@ -135,38 +138,4 @@ func serve(ctx context.Context, log *slog.Logger, listeners []listener) error {
 		failed = append(failed, srv.Shutdown(shutdown))
 	}
 	return errors.Join(failed...)
-}
-
-func runWorker(ctx context.Context, args []string, log *slog.Logger) error {
-	fs := flag.NewFlagSet("worker", flag.ExitOnError)
-	var cfg worker.Config
-	fs.StringVar(&cfg.Server, "server", "http://127.0.0.1:8080", "server URL")
-	fs.DurationVar(&cfg.Heartbeat, "heartbeat", 30*time.Second, "heartbeat interval, shorter than the server lease")
-	fs.DurationVar(&cfg.Timeout, "timeout", 10*time.Minute, "maximum run time of one job")
-	fs.DurationVar(&cfg.RateLimitRest, "rate-limit-rest", 5*time.Minute, "rest after a rate limit")
-	bin := fs.String("claude", "claude", "claude executable")
-	host, err := os.Hostname()
-	if err != nil {
-		host = "worker"
-	}
-	fs.StringVar(&cfg.Name, "name", host, "worker name shown in the admin UI")
-	fs.Parse(args)
-	cfg.Token = os.Getenv(workerTokenEnv)
-	if cfg.Token == "" {
-		return fmt.Errorf("%s must be set", workerTokenEnv)
-	}
-	path, err := exec.LookPath(*bin)
-	if err != nil {
-		return err
-	}
-	// 작업 디렉터리를 바꿔 실행하므로 절대 경로.
-	if path, err = filepath.Abs(path); err != nil {
-		return err
-	}
-	w, err := worker.New(cfg, claude.Runner{Path: path}, log)
-	if err != nil {
-		return err
-	}
-	log.Info("worker started", "server", cfg.Server)
-	return w.Run(ctx)
 }
