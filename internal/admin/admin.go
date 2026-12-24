@@ -18,15 +18,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/api"
-	"github.com/zzzinho/local-hostess/internal/store"
+	"github.com/zzzinho/squidward/internal/api"
+	"github.com/zzzinho/squidward/internal/store"
 )
 
 //go:embed templates static
 var files embed.FS
 
 const (
-	sessionCookie = "localhostess_session"
+	sessionCookie = "squidward_session"
 	sessionTTL    = 12 * time.Hour
 	maxForm       = 4 << 10
 	// previewBytes 를 넘는 본문은 앞부분만 표시.

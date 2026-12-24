@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/api"
+	"github.com/zzzinho/squidward/internal/api"
 )
 
 // LeaseExpired 는 보고 없이 임대가 끝난 시도의 결과 종류. 나머지 종류는 api.OutcomeKind.

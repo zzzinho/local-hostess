@@ -7,7 +7,7 @@
 <h2>워커</h2>
 {{if .Workers}}
 <table class="stack">
-<thead><tr><th>이름</th><th>상태</th><th>마지막 접속</th><th>로그인 만료</th><th>localhostess</th><th>실행부</th></tr></thead>
+<thead><tr><th>이름</th><th>상태</th><th>마지막 접속</th><th>로그인 만료</th><th>squidward</th><th>실행부</th></tr></thead>
 <tbody>
 {{range .Workers}}
 <tr>
@@ -17,14 +17,14 @@
 {{if .Reason}}<div class="muted">{{.Reason}}</div>{{end}}</div></td>
 <td data-label="마지막 접속" class="nowrap">{{template "time" .LastSeen}}</td>
 <td data-label="로그인 만료" class="nowrap {{.LoginLevel}}">{{if .Login.Exact}}{{template "time" .Login}}{{else}}<span class="muted">알 수 없음</span>{{end}}</td>
-<td data-label="localhostess" class="version">{{.Version}}</td>
+<td data-label="squidward" class="version">{{.Version}}</td>
 <td data-label="실행부" class="version">{{if .RunnerVersion}}{{.RunnerVersion}}{{else}}<span class="muted">알 수 없음</span>{{end}}</td>
 </tr>
 {{end}}
 </tbody>
 </table>
 {{else}}
-<p class="muted">접속한 워커 없음. LLM 머신에서 <code>localhostess worker</code> 실행 필요</p>
+<p class="muted">접속한 워커 없음. LLM 머신에서 <code>squidward worker</code> 실행 필요</p>
 {{end}}
 
 <h2>작업 수</h2>

@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/api"
-	"github.com/zzzinho/local-hostess/internal/llm"
-	"github.com/zzzinho/local-hostess/internal/server"
-	"github.com/zzzinho/local-hostess/internal/store"
+	"github.com/zzzinho/squidward/internal/api"
+	"github.com/zzzinho/squidward/internal/llm"
+	"github.com/zzzinho/squidward/internal/server"
+	"github.com/zzzinho/squidward/internal/store"
 )
 
 type runnerFunc func(context.Context) llm.Result

@@ -9,16 +9,16 @@ for tool in go claude curl jq sqlite3 lsof openssl; do
 	command -v "$tool" >/dev/null || { echo "필요한 도구 없음: $tool" >&2; exit 2; }
 done
 
-FAILED_LOGS=${TMPDIR:-/tmp}/localhostess-poc-$$
+FAILED_LOGS=${TMPDIR:-/tmp}/squidward-poc-$$
 T=$(mktemp -d)
-BIN=$T/localhostess
+BIN=$T/squidward
 mkdir -p "$T/pids" "$T/tmp"
 # 워커의 작업 디렉터리를 T 아래에 두어 kill -9 된 워커의 잔여물도 함께 삭제.
 export TMPDIR=$T/tmp
 CALLER_TOKEN=$(openssl rand -hex 24)
 WORKER_TOKEN=$(openssl rand -hex 24)
 ADMIN_TOKEN=$(openssl rand -hex 24)
-export LOCALHOSTESS_CALLER_TOKEN=$CALLER_TOKEN LOCALHOSTESS_WORKER_TOKEN=$WORKER_TOKEN LOCALHOSTESS_ADMIN_TOKEN=$ADMIN_TOKEN
+export SQUIDWARD_CALLER_TOKEN=$CALLER_TOKEN SQUIDWARD_WORKER_TOKEN=$WORKER_TOKEN SQUIDWARD_ADMIN_TOKEN=$ADMIN_TOKEN
 SCENARIOS="a b c d e f g h i j k l m n"
 GROUPS_PIDS=()
 
@@ -266,7 +266,7 @@ group_logout() { # f
 	fi
 	wait "$WORKER_PID"
 	exit_code=$?
-	message=$(grep '^localhostess:' "$D/out.log")
+	message=$(grep '^squidward:' "$D/out.log")
 	call GET "/v1/jobs/$id" "$CALLER_TOKEN" ""
 	status=$(field .status)
 	attempts=$(db "select attempts from jobs where id='$id'")
@@ -337,7 +337,7 @@ group_admin() { # m, n
 # ---- 실행 ----
 
 START=$(date +%s)
-(cd "$ROOT" && go build -o "$BIN" ./cmd/localhostess) || exit 1
+(cd "$ROOT" && go build -o "$BIN" ./cmd/squidward) || exit 1
 echo "claude $(claude --version), model $MODEL"
 
 run_wave() { # 그룹 이름. claude 동시 실행 4개 이하가 되도록 묶음 단위 실행

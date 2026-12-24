@@ -1,4 +1,4 @@
-module github.com/zzzinho/local-hostess
+module github.com/zzzinho/squidward
 
 go 1.27
 

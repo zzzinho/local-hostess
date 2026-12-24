@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zzzinho/local-hostess/internal/api"
-	"github.com/zzzinho/local-hostess/internal/server"
-	"github.com/zzzinho/local-hostess/internal/store"
+	"github.com/zzzinho/squidward/internal/api"
+	"github.com/zzzinho/squidward/internal/server"
+	"github.com/zzzinho/squidward/internal/store"
 )
 
 const evil = `<script>alert("x")</script>`
