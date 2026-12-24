@@ -283,7 +283,7 @@ func optional(t time.Time) *time.Time {
 // handle 은 작업 하나를 실행하고 보고.
 func (w *Worker) handle(ctx context.Context, claim *api.Claim) llm.Result {
 	start := time.Now()
-	w.log.Info("job started", "job", claim.ID, "model", claim.Request.Model)
+	w.log.Info("job started", "job", claim.ID, "caller", claim.Caller, "model", claim.Request.Model)
 
 	runCtx, cancelRun := context.WithCancelCause(ctx)
 	defer cancelRun(nil)
@@ -296,7 +296,7 @@ func (w *Worker) handle(ctx context.Context, claim *api.Claim) llm.Result {
 	result := w.runner.Run(timeoutCtx, claim.Request)
 	cancelTimeout()
 
-	log := w.log.With("job", claim.ID, "model", claim.Request.Model, "verdict", result.Verdict,
+	log := w.log.With("job", claim.ID, "caller", claim.Caller, "model", claim.Request.Model, "verdict", result.Verdict,
 		"duration", time.Since(start).Round(time.Millisecond),
 		"input_tokens", result.InputTokens, "output_tokens", result.OutputTokens)
 	if errors.Is(context.Cause(runCtx), workerapi.ErrLeaseLost) {

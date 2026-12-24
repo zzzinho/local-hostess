@@ -39,13 +39,13 @@ func TestObserve(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer st.Close()
-			handler, err := server.New(st, server.Config{CallerToken: "c", WorkerToken: "w"}, slog.New(slog.DiscardHandler))
+			handler, err := server.New(st, server.Config{Callers: []server.Caller{{Name: "blog", Token: "c"}}, WorkerToken: "w"}, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatal(err)
 			}
 			srv := httptest.NewServer(handler)
 			defer srv.Close()
-			id, err := st.Create(context.Background(), api.JobRequest{Model: "m", Prompt: "p"}, "")
+			id, err := st.Create(context.Background(), "blog", api.JobRequest{Model: "m", Prompt: "p"}, "")
 			if err != nil {
 				t.Fatal(err)
 			}

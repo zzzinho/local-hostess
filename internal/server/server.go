@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -33,7 +34,7 @@ const (
 )
 
 type Config struct {
-	CallerToken string
+	Callers     []Caller
 	WorkerToken string
 }
 
@@ -43,15 +44,17 @@ type server struct {
 }
 
 func New(st *store.Store, cfg Config, log *slog.Logger) (http.Handler, error) {
-	if cfg.CallerToken == "" || cfg.WorkerToken == "" {
-		return nil, errors.New("caller token and worker token are required")
+	if len(cfg.Callers) == 0 || cfg.WorkerToken == "" {
+		return nil, errors.New("at least one caller and a worker token are required")
 	}
-	if cfg.CallerToken == cfg.WorkerToken {
-		return nil, errors.New("caller token and worker token must differ")
+	for _, c := range cfg.Callers {
+		if c.Token == cfg.WorkerToken {
+			return nil, fmt.Errorf("호출자 %s 의 토큰이 워커 토큰과 같음", c.Name)
+		}
 	}
 	s := &server{store: st, log: log}
 	mux := http.NewServeMux()
-	caller, worker := requireToken(cfg.CallerToken), requireToken(cfg.WorkerToken)
+	caller, worker := requireCaller(cfg.Callers), requireToken(cfg.WorkerToken)
 	mux.Handle("POST /v1/jobs", caller(s.create))
 	mux.Handle("GET /v1/jobs/{id}", caller(s.get))
 	// seen 을 거치지 않아 워커 목록에 흔적이 없는 접속·토큰 확인용.
@@ -69,15 +72,44 @@ func requireToken(token string) func(http.HandlerFunc) http.Handler {
 	want := sha256.Sum256([]byte(token))
 	return func(next http.HandlerFunc) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			given, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			got := sha256.Sum256([]byte(given))
-			if !ok || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+			given, ok := bearer(r)
+			if !ok || subtle.ConstantTimeCompare(given[:], want[:]) != 1 {
 				writeError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
 			next(w, r)
 		})
 	}
+}
+
+// requireCaller 는 토큰의 주인을 handler 에 전달. 모든 토큰과 비교해 걸린 시간에 위치가 드러나지 않음.
+func requireCaller(callers []Caller) func(callerHandler) http.Handler {
+	want := make([][sha256.Size]byte, len(callers))
+	for i, c := range callers {
+		want[i] = sha256.Sum256([]byte(c.Token))
+	}
+	return func(next callerHandler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			given, ok := bearer(r)
+			found := -1
+			for i := range want {
+				found = subtle.ConstantTimeSelect(subtle.ConstantTimeCompare(given[:], want[i][:]), i, found)
+			}
+			if !ok || found < 0 {
+				writeError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			next(w, r, callers[found].Name)
+		})
+	}
+}
+
+type callerHandler func(w http.ResponseWriter, r *http.Request, caller api.Caller)
+
+// bearer 는 요청 토큰의 해시.
+func bearer(r *http.Request) ([sha256.Size]byte, bool) {
+	given, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return sha256.Sum256([]byte(given)), ok
 }
 
 // seen 은 워커 요청을 받을 때마다 마지막 접속 시각 갱신.
@@ -114,7 +146,7 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) create(w http.ResponseWriter, r *http.Request) {
+func (s *server) create(w http.ResponseWriter, r *http.Request, caller api.Caller) {
 	var req api.JobRequest
 	if !decode(w, r, maxRequestBody, &req) {
 		return
@@ -127,12 +159,12 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	id, err := s.store.Create(r.Context(), req, key)
+	id, err := s.store.Create(r.Context(), caller, req, key)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.log.Info("job accepted", "job", id, "target", cmp.Or(req.Target, api.TargetWorker), "model", req.Model)
+	s.log.Info("job accepted", "job", id, "caller", caller, "target", cmp.Or(req.Target, api.TargetWorker), "model", req.Model)
 	writeJSON(w, http.StatusAccepted, api.Created{ID: id})
 }
 
@@ -162,11 +194,11 @@ func invalid(req api.JobRequest, key string) string {
 	return ""
 }
 
-func (s *server) get(w http.ResponseWriter, r *http.Request) {
+func (s *server) get(w http.ResponseWriter, r *http.Request, caller api.Caller) {
 	var job api.Job
 	err := poll(r, func() (bool, error) {
 		var err error
-		job, err = s.store.Get(r.Context(), r.PathValue("id"))
+		job, err = s.store.Get(r.Context(), caller, r.PathValue("id"))
 		return job.Status == api.Succeeded || job.Status == api.Failed, err
 	})
 	if err != nil {
@@ -201,7 +233,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	s.log.Info("job claimed", "job", claim.ID, "target", state.Target, "model", state.Model, "attempts", state.Attempts)
+	s.log.Info("job claimed", "job", claim.ID, "caller", state.Caller, "target", state.Target, "model", state.Model, "attempts", state.Attempts)
 	writeJSON(w, http.StatusOK, claim)
 }
 
@@ -234,7 +266,7 @@ func (s *server) finish(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.log.Info("job finished", "job", id, "target", state.Target, "model", state.Model, "outcome", req.Outcome.Kind,
+	s.log.Info("job finished", "job", id, "caller", state.Caller, "target", state.Target, "model", state.Model, "outcome", req.Outcome.Kind,
 		"status", state.Status, "attempts", state.Attempts)
 	w.WriteHeader(http.StatusNoContent)
 }

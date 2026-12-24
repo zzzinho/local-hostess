@@ -15,6 +15,9 @@ const (
 	TargetSession Target = "session"
 )
 
+// Caller 는 작업을 등록한 호출 프로그램의 이름. 서버 설정에서 정함.
+type Caller string
+
 type JobRequest struct {
 	// 빈 Target 은 TargetWorker.
 	Target     Target          `json:"target,omitempty"`
@@ -46,6 +49,7 @@ type Job struct {
 
 type Claim struct {
 	ID         string     `json:"id"`
+	Caller     Caller     `json:"caller"`
 	LeaseToken string     `json:"lease_token"`
 	Request    JobRequest `json:"request"`
 }

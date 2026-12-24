@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,9 +44,9 @@ var notices = map[string]string{
 }
 
 type Config struct {
-	Token       string
-	CallerToken string
-	WorkerToken string
+	Token        string
+	CallerTokens []string
+	WorkerToken  string
 	// Now 가 nil 이면 time.Now.
 	Now func() time.Time
 }
@@ -66,7 +67,7 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (http.Handler, error) {
 	switch {
 	case cfg.Token == "":
 		return nil, errors.New("admin token is required")
-	case cfg.Token == cfg.CallerToken || cfg.Token == cfg.WorkerToken:
+	case slices.Contains(cfg.CallerTokens, cfg.Token) || cfg.Token == cfg.WorkerToken:
 		return nil, errors.New("admin token must differ from caller and worker tokens")
 	}
 	if cfg.Now == nil {
@@ -266,7 +267,7 @@ func (a *admin) act(done string, apply actFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		notice := done
-		err := apply(r.Context(), id)
+		caller, err := apply(r.Context(), id)
 		switch {
 		case errors.Is(err, store.ErrStateChanged):
 			notice = "changed"
@@ -274,7 +275,7 @@ func (a *admin) act(done string, apply actFunc) http.HandlerFunc {
 			a.fail(w, err)
 			return
 		default:
-			a.log.Info("job changed by admin", "job", id, "action", done)
+			a.log.Info("job changed by admin", "job", id, "caller", caller, "action", done)
 		}
 		http.Redirect(w, r, "/jobs/"+url.PathEscape(id)+"?notice="+notice, http.StatusSeeOther)
 	}

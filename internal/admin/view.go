@@ -12,7 +12,7 @@ import (
 	"github.com/zzzinho/squidward/internal/store"
 )
 
-type actFunc func(ctx context.Context, id string) error
+type actFunc func(ctx context.Context, id string) (api.Caller, error)
 
 // loginSoon 안에 끝나는 로그인은 주의 표시.
 const loginSoon = 72 * time.Hour

@@ -21,6 +21,7 @@ const (
 // JobSummary 는 본문을 뺀 작업 정보. 진행 중인 작업의 FinishedAt 은 빈 값.
 type JobSummary struct {
 	ID       string
+	Caller   api.Caller
 	Target   api.Target
 	Model    string
 	Status   api.Status
@@ -132,7 +133,7 @@ func (s *Store) List(ctx context.Context, status api.Status, page int) (jobs []J
 
 func summaries(ctx context.Context, tx *sql.Tx, clause string, args ...any) ([]JobSummary, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, target, model, status, attempts, reason, created_at, queued_at, finished_at FROM jobs `+clause, args...)
+		`SELECT id, caller, target, model, status, attempts, reason, created_at, queued_at, finished_at FROM jobs `+clause, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +142,7 @@ func summaries(ctx context.Context, tx *sql.Tx, clause string, args ...any) ([]J
 	for rows.Next() {
 		var j JobSummary
 		var created, queued, finished sql.NullInt64
-		if err := rows.Scan(&j.ID, &j.Target, &j.Model, &j.Status, &j.Attempts, &j.Reason, &created, &queued, &finished); err != nil {
+		if err := rows.Scan(&j.ID, &j.Caller, &j.Target, &j.Model, &j.Status, &j.Attempts, &j.Reason, &created, &queued, &finished); err != nil {
 			return nil, err
 		}
 		j.CreatedAt, j.QueuedAt, j.FinishedAt = fromNanos(created), fromNanos(queued), fromNanos(finished)
@@ -195,43 +196,45 @@ func (s *Store) Detail(ctx context.Context, id string) (JobDetail, error) {
 	return d, err
 }
 
-// Cancel 은 queued 작업만 failed(canceled) 로 전이.
-func (s *Store) Cancel(ctx context.Context, id string) error {
-	return s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
-		res, err := tx.ExecContext(ctx,
-			`UPDATE jobs SET status = 'failed', reason = 'canceled', finished_at = ? WHERE id = ? AND status = 'queued'`,
-			now.UnixNano(), id)
-		return changed(ctx, tx, id, res, err)
+// Cancel 은 queued 작업만 failed(canceled) 로 전이. 반환값은 작업의 호출자.
+func (s *Store) Cancel(ctx context.Context, id string) (api.Caller, error) {
+	return s.change(ctx, id, func(now time.Time) (string, []any) {
+		return `UPDATE jobs SET status = 'failed', reason = 'canceled', finished_at = ? WHERE id = ? AND status = 'queued'`,
+			[]any{now.UnixNano(), id}
 	})
 }
 
 // Retry 는 failed 작업만 같은 ID 의 queued 로 전이. 시도 이력은 유지.
-func (s *Store) Retry(ctx context.Context, id string) error {
-	return s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE jobs SET status = 'queued', attempts = 0, reason = '', result = NULL, structured_output = NULL,
+func (s *Store) Retry(ctx context.Context, id string) (api.Caller, error) {
+	return s.change(ctx, id, func(now time.Time) (string, []any) {
+		return `UPDATE jobs SET status = 'queued', attempts = 0, reason = '', result = NULL, structured_output = NULL,
 				finished_at = NULL, queued_at = ?, expires_at = ?
 			WHERE id = ? AND status = 'failed'`,
-			now.UnixNano(), now.Add(s.opts.TTL).UnixNano(), id)
-		return changed(ctx, tx, id, res, err)
+			[]any{now.UnixNano(), now.Add(s.opts.TTL).UnixNano(), id}
 	})
 }
 
-// changed 는 갱신된 행이 없는 이유를 ErrNotFound 와 ErrStateChanged 로 구분.
-func changed(ctx context.Context, tx *sql.Tx, id string, res sql.Result, err error) error {
+// change 는 갱신된 행이 없는 이유를 ErrNotFound 와 ErrStateChanged 로 구분.
+func (s *Store) change(ctx context.Context, id string, update func(now time.Time) (string, []any)) (api.Caller, error) {
+	var caller api.Caller
+	err := s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
+		query, args := update(now)
+		err := tx.QueryRowContext(ctx, query+` RETURNING caller`, args...).Scan(&caller)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var one int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id = ?`, id).Scan(&one)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return err
+		}
+		return ErrStateChanged
+	})
 	if err != nil {
-		return err
+		return "", err
 	}
-	if n, err := res.RowsAffected(); err != nil || n > 0 {
-		return err
-	}
-	var one int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id = ?`, id).Scan(&one)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrNotFound
-	case err != nil:
-		return err
-	}
-	return ErrStateChanged
+	return caller, nil
 }

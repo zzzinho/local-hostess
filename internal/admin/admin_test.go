@@ -36,7 +36,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { st.Close() })
 	h.st = st
-	h.h, err = New(st, Config{Token: "admin", CallerToken: "caller", WorkerToken: "worker", Now: now}, slog.New(slog.DiscardHandler))
+	h.h, err = New(st, Config{Token: "admin", CallerTokens: []string{"caller", "other"}, WorkerToken: "worker", Now: now}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func (h *harness) login() {
 // job 은 지정한 상태의 작업을 하나 만듦.
 func (h *harness) job(status api.Status, req api.JobRequest, result, reason string) string {
 	ctx := context.Background()
-	id, err := h.st.Create(ctx, req, "")
+	id, err := h.st.Create(ctx, "blog", req, "")
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func (h *harness) job(status api.Status, req api.JobRequest, result, reason stri
 }
 
 func (h *harness) status(id string) api.Status {
-	job, err := h.st.Get(context.Background(), id)
+	job, err := h.st.Get(context.Background(), "blog", id)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -115,11 +115,12 @@ func TestNewRequiresDistinctToken(t *testing.T) {
 		{"다른 두 토큰과 다른 관리자 토큰", "admin", false},
 		{"관리자 토큰 없음", "", true},
 		{"호출자 토큰과 같음", "caller", true},
+		{"두 번째 호출자의 토큰과 같음", "other", true},
 		{"워커 토큰과 같음", "worker", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := New(nil, Config{Token: tt.token, CallerToken: "caller", WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
+			_, err := New(nil, Config{Token: tt.token, CallerTokens: []string{"caller", "other"}, WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
 			if (err != nil) != tt.wantErr {
 				t.Errorf("err = %v", err)
 			}
@@ -381,7 +382,7 @@ func TestHeadline(t *testing.T) {
 func TestPortsServeOnlyTheirPaths(t *testing.T) {
 	h := newHarness(t)
 	h.login()
-	apiHandler, err := server.New(h.st, server.Config{CallerToken: "caller", WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
+	apiHandler, err := server.New(h.st, server.Config{Callers: []server.Caller{{Name: "blog", Token: "caller"}}, WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

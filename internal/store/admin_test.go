@@ -14,7 +14,7 @@ import (
 
 func cancel(want error) step {
 	return func(h *harness) {
-		if err := h.s.Cancel(context.Background(), h.id); !errors.Is(err, want) {
+		if _, err := h.s.Cancel(context.Background(), h.id); !errors.Is(err, want) {
 			h.t.Fatalf("cancel: got %v, want %v", err, want)
 		}
 	}
@@ -22,7 +22,7 @@ func cancel(want error) step {
 
 func retry(want error) step {
 	return func(h *harness) {
-		if err := h.s.Retry(context.Background(), h.id); !errors.Is(err, want) {
+		if _, err := h.s.Retry(context.Background(), h.id); !errors.Is(err, want) {
 			h.t.Fatalf("retry: got %v, want %v", err, want)
 		}
 	}
@@ -85,8 +85,8 @@ func TestOperatorActionsOnMissingJob(t *testing.T) {
 		name string
 		act  func(*Store) error
 	}{
-		{"없는 작업의 취소", func(s *Store) error { return s.Cancel(context.Background(), "none") }},
-		{"없는 작업의 다시 실행", func(s *Store) error { return s.Retry(context.Background(), "none") }},
+		{"없는 작업의 취소", func(s *Store) error { _, err := s.Cancel(context.Background(), "none"); return err }},
+		{"없는 작업의 다시 실행", func(s *Store) error { _, err := s.Retry(context.Background(), "none"); return err }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -100,7 +100,7 @@ func TestOperatorActionsOnMissingJob(t *testing.T) {
 func TestList(t *testing.T) {
 	h := newHarness(t)
 	for range PageSize {
-		if _, err := h.s.Create(context.Background(), api.JobRequest{Model: "m", Prompt: "p"}, ""); err != nil {
+		if _, err := h.s.Create(context.Background(), blog, api.JobRequest{Model: "m", Prompt: "p"}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

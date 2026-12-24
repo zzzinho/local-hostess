@@ -107,7 +107,7 @@ func (s *session) next(ctx context.Context) (string, error) {
 		}
 		return "", errors.New("서버가 작업 대상을 구분하지 않음. squidward 서버 업그레이드 필요")
 	}
-	s.cfg.Log.Info("job claimed", "job", h.claim.ID)
+	s.cfg.Log.Info("job claimed", "job", h.claim.ID, "caller", h.claim.Caller)
 	return s.render(), nil
 }
 
@@ -151,7 +151,7 @@ func (s *session) report(ctx context.Context, outcome api.Outcome) error {
 		return errors.New("결과가 서버의 크기 상한 초과. 줄여서 finish_job 다시 호출")
 	case err == nil && code == http.StatusNoContent:
 		s.held = nil
-		s.cfg.Log.Info("job reported", "job", h.claim.ID, "outcome", outcome.Kind)
+		s.cfg.Log.Info("job reported", "job", h.claim.ID, "caller", h.claim.Caller, "outcome", outcome.Kind)
 		return nil
 	}
 	if err == nil {
