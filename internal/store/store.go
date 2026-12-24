@@ -79,6 +79,16 @@ CREATE TABLE jobs (
 );
 CREATE INDEX jobs_status ON jobs (status, created_at);
 CREATE INDEX jobs_created ON jobs (created_at);
+-- 배정이 호출자별 첫 대기 작업만 읽도록.
+CREATE INDEX jobs_queue ON jobs (target, caller, created_at) WHERE status = 'queued';
+-- 거의 모든 요청에서 도는 만료 확인이 대기 작업 전체를 읽지 않도록.
+CREATE INDEX jobs_expiry ON jobs (expires_at) WHERE status = 'queued';
+CREATE TABLE turns (
+	target TEXT NOT NULL,
+	caller TEXT NOT NULL,
+	seq    INTEGER NOT NULL,
+	PRIMARY KEY (target, caller)
+);
 CREATE TABLE attempts (
 	job_id        TEXT NOT NULL REFERENCES jobs (id),
 	worker_name   TEXT NOT NULL,
@@ -196,7 +206,7 @@ func (s *Store) sweep(ctx context.Context, tx *sql.Tx, now time.Time) error {
 		return err
 	}
 	_, err = tx.ExecContext(ctx,
-		`UPDATE jobs SET status = 'failed', reason = 'expired', finished_at = expires_at WHERE status = 'queued' AND expires_at <= ?`,
+		`UPDATE jobs INDEXED BY jobs_expiry SET status = 'failed', reason = 'expired', finished_at = expires_at WHERE status = 'queued' AND expires_at <= ?`,
 		now.UnixNano())
 	return err
 }
@@ -262,23 +272,49 @@ func (s *Store) Get(ctx context.Context, caller api.Caller, id string) (api.Job,
 	return job, err
 }
 
-// Claim 은 target 의 가장 오래된 queued 작업을 임대. 없으면 nil.
+// nextJobRow 는 차례인 호출자의 가장 먼저 등록된 queued 작업. ?1 은 target.
+// 대기 중인 호출자를 jobs_queue 에서 하나씩 건너뛰며 찾아, 비용이 대기 작업 수가 아닌 호출자 수에 비례.
+const nextJobRow = `
+	WITH RECURSIVE waiting (caller) AS (
+		SELECT min(caller) FROM jobs WHERE status = 'queued' AND target = ?1
+		UNION ALL
+		SELECT (SELECT min(caller) FROM jobs WHERE status = 'queued' AND target = ?1 AND caller > waiting.caller)
+		FROM waiting WHERE caller IS NOT NULL
+	)
+	SELECT j.rowid FROM waiting
+	JOIN jobs j ON j.rowid = (
+		SELECT rowid FROM jobs WHERE status = 'queued' AND target = ?1 AND caller = waiting.caller
+		ORDER BY created_at, rowid LIMIT 1)
+	LEFT JOIN turns t ON t.target = ?1 AND t.caller = waiting.caller
+	ORDER BY COALESCE(t.seq, 0), j.created_at, j.rowid LIMIT 1`
+
+// Claim 은 target 의 queued 작업 하나를 임대. 없으면 nil.
+// 호출자를 번갈아 배정. 마지막 배정이 가장 오래된 호출자(없으면 먼저)의 등록 순서상 첫 작업.
 func (s *Store) Claim(ctx context.Context, target api.Target, workerID string) (*api.Claim, State, error) {
 	var claim *api.Claim
 	var state State
 	err := s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
 		c := api.Claim{LeaseToken: rand.Text()}
-		var jsonSchema []byte
-		err := tx.QueryRowContext(ctx, `
-			UPDATE jobs SET status = 'running', lease_token = ?, lease_until = ?
-			WHERE id = (SELECT id FROM jobs WHERE status = 'queued' AND target = ? ORDER BY created_at, rowid LIMIT 1)
-			RETURNING id, caller, target, model, system, prompt, json_schema, attempts`,
-			c.LeaseToken, now.Add(s.opts.Lease).UnixNano(), target).
-			Scan(&c.ID, &c.Caller, &c.Request.Target, &c.Request.Model, &c.Request.System, &c.Request.Prompt, &jsonSchema, &state.Attempts)
+		var row int64
+		err := tx.QueryRowContext(ctx, nextJobRow, target).Scan(&row)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		var jsonSchema []byte
+		if err := tx.QueryRowContext(ctx, `
+			UPDATE jobs SET status = 'running', lease_token = ?, lease_until = ? WHERE rowid = ?
+			RETURNING id, caller, target, model, system, prompt, json_schema, attempts`,
+			c.LeaseToken, now.Add(s.opts.Lease).UnixNano(), row).
+			Scan(&c.ID, &c.Caller, &c.Request.Target, &c.Request.Model, &c.Request.System, &c.Request.Prompt, &jsonSchema, &state.Attempts); err != nil {
+			return err
+		}
+		// 시각 대신 순번. 시계가 되돌아가거나 같은 값이어도 차례가 유지됨.
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO turns (target, caller, seq) VALUES (?, ?, (SELECT COALESCE(max(seq), 0) + 1 FROM turns))
+			ON CONFLICT (target, caller) DO UPDATE SET seq = excluded.seq`, target, c.Caller); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `
