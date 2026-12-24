@@ -459,23 +459,27 @@ func TestNextJobByCaller(t *testing.T) {
 		steps  []step
 	}{
 		{"지정이 없으면 안내에 호출자 이름", []api.Caller{"blog"}, []step{
-			ok(nextJob, "", "호출자: blog\n", "from-blog"),
+			ok(nextJob, "", "보낸 프로그램: blog\n", "from-blog"),
 		}},
-		{"caller 를 지정하면 그 호출자의 작업", []api.Caller{"blog", "report"}, []step{
-			nextWithout(`{"caller":"report"}`, "from-blog", "호출자: report\n", "from-report"),
+		{"program 을 지정하면 그 호출자의 작업", []api.Caller{"blog", "report"}, []step{
+			nextWithout(`{"program":"report"}`, "from-blog", "보낸 프로그램: report\n", "from-report"),
 		}},
 		{"지정한 호출자의 작업이 없으면 대기 중인 호출자와 건수", []api.Caller{"blog", "report", "report"}, []step{
-			nextWithout(`{"caller":"other"}`, "from-", `"other" 의 대기 session 작업 없음`, "blog 1건, report 2건"),
+			nextWithout(`{"program":"other"}`, "from-", `"other" 이 보낸 대기 session 작업 없음`, "blog 1건, report 2건"),
 			fails(releaseJob, "", "next_job 먼저"),
 		}},
 		{"대기 작업이 전혀 없으면 지정해도 없음 안내", nil, []step{
-			ok(nextJob, `{"caller":"blog"}`, "대기 중인 session 작업 없음"),
+			ok(nextJob, `{"program":"blog"}`, "대기 중인 session 작업 없음"),
 		}},
-		{"가진 작업이 있으면 다른 caller 를 지정해도 그 작업", []api.Caller{"blog", "report"}, []step{
-			ok(nextJob, ""), nextWithout(`{"caller":"report"}`, "from-report", "뒤에 가져오기", "from-blog"),
+		{"가진 작업이 있으면 다른 program 을 지정해도 그 작업", []api.Caller{"blog", "report"}, []step{
+			ok(nextJob, ""), nextWithout(`{"program":"report"}`, "from-report", "뒤에 가져오기", "from-blog"),
 		}},
-		{"문자열이 아닌 caller 는 거절", []api.Caller{"blog"}, []step{
-			fails(nextJob, `{"caller":1}`, "문자열"),
+		{"모르는 인자는 작업을 가져오지 않고 거절", []api.Caller{"blog"}, []step{
+			fails(nextJob, `{"caller":"blog"}`, "program"),
+			fails(finishJob, `{"result":"x"}`, "가져온 작업 없음"),
+		}},
+		{"문자열이 아닌 program 은 거절", []api.Caller{"blog"}, []step{
+			fails(nextJob, `{"program":1}`, "문자열"),
 		}},
 	}
 	for _, tt := range tests {
@@ -503,7 +507,7 @@ func TestOldServer(t *testing.T) {
 		req  api.JobRequest
 	}{
 		{"대상을 모르는 서버의 worker 작업은 반납", "", api.JobRequest{Model: "m", Prompt: "other-prompt"}},
-		{"호출자 지정을 모르는 서버의 작업은 반납", `{"caller":"report"}`, api.JobRequest{Target: api.TargetSession, Prompt: "other-prompt"}},
+		{"호출자 지정을 모르는 서버의 작업은 반납", `{"program":"report"}`, api.JobRequest{Target: api.TargetSession, Prompt: "other-prompt"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
