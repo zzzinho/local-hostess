@@ -44,9 +44,8 @@ var notices = map[string]string{
 }
 
 type Config struct {
-	Token        string
-	CallerTokens []string
-	WorkerToken  string
+	Token       string
+	WorkerToken string
 	// Now 가 nil 이면 time.Now.
 	Now func() time.Time
 }
@@ -67,8 +66,8 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (http.Handler, error) {
 	switch {
 	case cfg.Token == "":
 		return nil, errors.New("admin token is required")
-	case slices.Contains(cfg.CallerTokens, cfg.Token) || cfg.Token == cfg.WorkerToken:
-		return nil, errors.New("admin token must differ from caller and worker tokens")
+	case cfg.Token == cfg.WorkerToken:
+		return nil, errors.New("admin token must differ from the worker token")
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now

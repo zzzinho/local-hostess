@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -21,11 +22,8 @@ import (
 )
 
 const (
-	callerTokensEnv = "SQUIDWARD_CALLER_TOKENS"
-	// oldCallerTokenEnv 는 더는 읽지 않는 변수. 새 형식 안내에만 사용.
-	oldCallerTokenEnv = "SQUIDWARD_CALLER_TOKEN"
-	workerTokenEnv    = "SQUIDWARD_WORKER_TOKEN"
-	adminTokenEnv     = "SQUIDWARD_ADMIN_TOKEN"
+	workerTokenEnv = "SQUIDWARD_WORKER_TOKEN"
+	adminTokenEnv  = "SQUIDWARD_ADMIN_TOKEN"
 )
 
 func main() {
@@ -75,18 +73,11 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 	if opts.Lease <= 0 || opts.TTL <= 0 || opts.MaxAttempts <= 0 {
 		return errors.New("lease, ttl and max-attempts must be positive")
 	}
-	callers, err := callersFromEnv(os.Getenv)
-	if err != nil {
-		return err
-	}
-	cfg := server.Config{Callers: callers, WorkerToken: os.Getenv(workerTokenEnv)}
+	cfg := server.Config{WorkerToken: os.Getenv(workerTokenEnv)}
 	if cfg.WorkerToken == "" {
 		return fmt.Errorf("%s must be set", workerTokenEnv)
 	}
 	adminCfg := admin.Config{Token: os.Getenv(adminTokenEnv), WorkerToken: cfg.WorkerToken}
-	for _, c := range callers {
-		adminCfg.CallerTokens = append(adminCfg.CallerTokens, c.Token)
-	}
 	if *adminAddr != "" && adminCfg.Token == "" {
 		return fmt.Errorf("%s must be set, or disable the admin UI with --admin-addr=\"\"", adminTokenEnv)
 	}
@@ -95,6 +86,9 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
+	if err := warnWithoutKey(ctx, st, log); err != nil {
+		return err
+	}
 	handler, err := server.New(st, cfg, log)
 	if err != nil {
 		return err
@@ -110,20 +104,16 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 	return serve(ctx, log, listeners)
 }
 
-func callersFromEnv(getenv func(string) string) ([]server.Caller, error) {
-	spec := getenv(callerTokensEnv)
-	if spec == "" {
-		hint := fmt.Sprintf("형식: %s=이름=토큰,이름=토큰 (예: blog=<토큰>,report=<토큰>)", callerTokensEnv)
-		if getenv(oldCallerTokenEnv) != "" {
-			return nil, fmt.Errorf("%s 은 더는 지원하지 않음. %s", oldCallerTokenEnv, hint)
-		}
-		return nil, fmt.Errorf("%s must be set. %s", callerTokensEnv, hint)
-	}
-	callers, err := server.ParseCallers(spec)
+// warnWithoutKey 는 유효한 API 키가 없는 서버의 다음 할 일 안내.
+func warnWithoutKey(ctx context.Context, st *store.Store, log *slog.Logger) error {
+	keys, err := st.Keys(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", callerTokensEnv, err)
+		return err
 	}
-	return callers, nil
+	if !slices.ContainsFunc(keys, func(k store.APIKey) bool { return k.RevokedAt.IsZero() }) {
+		log.Warn("no active API key: issue one on the API keys page of the admin UI")
+	}
+	return nil
 }
 
 type listener struct {

@@ -1,12 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,19 +15,49 @@ import (
 	"github.com/zzzinho/squidward/internal/store"
 )
 
-var callers = []Caller{{"blog", "caller"}, {"report", "other"}}
+// fixture 의 keys 는 표의 자리표시자에 대응하는 발급된 키. caller 와 second 는 같은 프로그램.
+type fixture struct {
+	h    http.Handler
+	st   *store.Store
+	keys map[string]string
+}
 
-func newServer(t *testing.T) http.Handler {
+func newServer(t *testing.T) fixture {
 	st, err := store.Open(filepath.Join(t.TempDir(), "jobs.db"), store.Options{Lease: time.Minute, TTL: time.Hour, MaxAttempts: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	h, err := New(st, Config{Callers: callers, WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
+	h, err := New(st, Config{WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h
+	f := fixture{h: h, st: st, keys: map[string]string{"worker": "worker", "unknown": "sqw_unknown"}}
+	for name, caller := range map[string]api.Caller{"caller": "blog", "second": "blog", "other": "report", "revoked": "blog"} {
+		k, err := st.IssueKey(context.Background(), caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.keys[name] = k.Secret
+		if name == "revoked" {
+			if _, err := st.RevokeKey(context.Background(), k.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return f
+}
+
+// do 의 who 는 keys 의 이름. 빈 값은 Authorization 없음.
+func (f fixture) do(method, path, who, idempotency, body string) (int, string) {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if who != "" {
+		r.Header.Set("Authorization", "Bearer "+f.keys[who])
+	}
+	r.Header.Set("Idempotency-Key", idempotency)
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, r)
+	return w.Code, w.Body.String()
 }
 
 func TestRequests(t *testing.T) {
@@ -46,6 +76,10 @@ func TestRequests(t *testing.T) {
 		{"워커 토큰의 ping 은 204", "GET", "/v1/worker/ping", "worker", "", "", 204},
 		{"호출자 토큰의 ping 은 거절", "GET", "/v1/worker/ping", "caller", "", "", 401},
 		{"토큰이 없으면 거절", "POST", "/v1/jobs", "", "", job, 401},
+		{"없는 키는 거절", "POST", "/v1/jobs", "unknown", "", job, 401},
+		{"폐기한 키의 등록은 거절", "POST", "/v1/jobs", "revoked", "", job, 401},
+		{"폐기한 키의 조회는 거절", "GET", "/v1/jobs/none", "revoked", "", "", 401},
+		{"키는 워커 토큰이 아님", "GET", "/v1/worker/ping", "other", "", "", 401},
 		{"워커 토큰의 작업 등록은 거절", "POST", "/v1/jobs", "worker", "", job, 401},
 		{"호출자 토큰의 claim 은 거절", "POST", "/v1/worker/claim", "caller", "", "", 401},
 		{"호출자 토큰의 finish 는 거절", "POST", "/v1/worker/jobs/x/finish", "caller", "", "", 401},
@@ -68,38 +102,26 @@ func TestRequests(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := newServer(t)
-			do := func(method, path, token, key, body string) int {
-				r := httptest.NewRequest(method, path, strings.NewReader(body))
-				if token != "" {
-					r.Header.Set("Authorization", "Bearer "+token)
-				}
-				r.Header.Set("Idempotency-Key", key)
-				w := httptest.NewRecorder()
-				h.ServeHTTP(w, r)
-				return w.Code
-			}
+			f := newServer(t)
 			if tt.key != "" {
 				// used 키는 blog 가 먼저 사용.
-				do("POST", "/v1/jobs", "caller", tt.key, job)
+				f.do("POST", "/v1/jobs", "caller", tt.key, job)
 			}
-			if got := do(tt.method, tt.path, tt.token, tt.key, tt.body); got != tt.want {
+			if got, _ := f.do(tt.method, tt.path, tt.token, tt.key, tt.body); got != tt.want {
 				t.Errorf("status = %d, want %d", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestNewRequiresTokens(t *testing.T) {
+func TestNewRequiresWorkerToken(t *testing.T) {
 	tests := []struct {
 		name    string
 		cfg     Config
 		wantErr bool
 	}{
-		{"호출자 둘과 워커 토큰", Config{callers, "w"}, false},
-		{"호출자 없음", Config{nil, "w"}, true},
-		{"워커 토큰 없음", Config{callers, ""}, true},
-		{"두 번째 호출자의 토큰이 워커 토큰과 같음", Config{callers, "other"}, true},
+		{"키가 없어도 워커 토큰만으로 시작", Config{WorkerToken: "w"}, false},
+		{"워커 토큰 없음", Config{}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -111,49 +133,58 @@ func TestNewRequiresTokens(t *testing.T) {
 	}
 }
 
-func TestParseCallers(t *testing.T) {
+// 실패한 키 확인은 틀린 키가 아닌 서버 오류.
+func TestDatabaseFailureIsNotUnauthorized(t *testing.T) {
 	tests := []struct {
-		name string
-		spec string
-		want []Caller
+		name   string
+		closed bool
+		want   int
 	}{
-		{"이름=토큰 하나", "blog=abc", []Caller{{"blog", "abc"}}},
-		{"쉼표로 여럿, 항목 둘레의 공백과 줄바꿈 무시", "blog=abc,\n report = def ", []Caller{{"blog", "abc"}, {"report", "def"}}},
-		{"첫 \"=\" 에서만 나눠 base64 토큰 보존", "blog=a+b/c==", []Caller{{"blog", "a+b/c=="}}},
+		{"DB 가 정상이면 없는 키는 401", false, 401},
+		{"DB 오류는 500", true, 500},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ParseCallers(tt.spec)
-			if err != nil || !slices.Equal(got, tt.want) {
-				t.Errorf("got %v, %v, want %v", got, err, tt.want)
+			f := newServer(t)
+			if tt.closed {
+				f.st.Close()
+			}
+			if code, body := f.do("GET", "/v1/jobs/none", "unknown", "", ""); code != tt.want {
+				t.Errorf("got %d %s, want %d", code, body, tt.want)
 			}
 		})
 	}
 }
 
-// 모든 토큰 자리에 secret 을 써서 오류 문구의 노출을 확인.
-func TestParseCallersRejects(t *testing.T) {
+// 같은 이름의 키는 작업과 멱등 키를 공유. 키를 폐기해도 남은 키로 이어서 사용.
+func TestKeysOfOneCallerShareJobs(t *testing.T) {
+	const job = `{"model":"m","prompt":"p"}`
+	f := newServer(t)
+	_, created := f.do("POST", "/v1/jobs", "caller", "shared", job)
+	var first api.Created
+	if err := json.Unmarshal([]byte(created), &first); err != nil {
+		t.Fatal(err)
+	}
 	tests := []struct {
 		name string
-		spec string
+		who  string
+		key  string
+		body string
+		path string
 		want string
 	}{
-		{"빈 설정", " ", "호출자 없음"},
-		{"이름 없이 토큰만", "secret123", `1번째 항목: "=" 없음`},
-		{"끝에 남은 쉼표", "blog=secret123,", `2번째 항목: "=" 없음`},
-		{"빈 이름", "=secret123", "1번째 항목: 이름은"},
-		{"이름에 공백", "my blog=secret123", "1번째 항목: 이름은"},
-		{"32자를 넘는 이름 자리의 토큰", strings.Repeat("secret123", 4) + "=blog", "1번째 항목: 이름은"},
-		{"빈 토큰", "blog=", "1번째 항목: 토큰 없음"},
-		{"토큰 안의 공백", "blog=secret123 secret123", "1번째 항목: 토큰에 공백"},
-		{"이름 중복", "blog=secret123,blog=secret456", "1번째와 2번째 항목의 이름 중복"},
-		{"토큰 중복", "blog=secret123,report=secret123", "1번째와 2번째 항목의 토큰 중복"},
+		{"두 번째 키의 조회", "second", "", "", "/v1/jobs/" + first.ID, `"status":"queued"`},
+		{"두 번째 키의 같은 멱등 키는 같은 작업", "second", "shared", job, "/v1/jobs", first.ID},
+		{"두 번째 키의 같은 멱등 키와 다른 내용은 충돌", "second", "shared", `{"model":"m","prompt":"x"}`, "/v1/jobs", "different content"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ParseCallers(tt.spec)
-			if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), "secret") {
-				t.Errorf("got %v, %v, want error with %q", got, err, tt.want)
+			method := "GET"
+			if tt.body != "" {
+				method = "POST"
+			}
+			if code, body := f.do(method, tt.path, tt.who, tt.key, tt.body); !strings.Contains(body, tt.want) {
+				t.Errorf("got %d %s, want %q", code, body, tt.want)
 			}
 		})
 	}
@@ -161,14 +192,8 @@ func TestParseCallersRejects(t *testing.T) {
 
 // 다른 호출자의 작업은 long poll 중에도 없는 작업과 상태 코드와 본문까지 같음.
 func TestOtherCallersJobLooksMissing(t *testing.T) {
-	h := newServer(t)
-	do := func(method, path, token, body string) (int, string) {
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer "+token)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		return w.Code, w.Body.String()
-	}
+	f := newServer(t)
+	do := func(method, path, who, body string) (int, string) { return f.do(method, path, who, "", body) }
 	_, created := do("POST", "/v1/jobs", "caller", `{"model":"m","prompt":"p"}`)
 	var job api.Created
 	if err := json.Unmarshal([]byte(created), &job); err != nil {

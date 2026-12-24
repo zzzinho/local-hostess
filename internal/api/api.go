@@ -15,7 +15,7 @@ const (
 	TargetSession Target = "session"
 )
 
-// Caller 는 작업을 등록한 호출 프로그램의 이름. 서버 설정에서 정함.
+// Caller 는 작업을 등록한 호출 프로그램의 이름. API 키를 발급할 때 정함.
 type Caller string
 
 type JobRequest struct {

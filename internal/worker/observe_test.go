@@ -39,7 +39,7 @@ func TestObserve(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer st.Close()
-			handler, err := server.New(st, server.Config{Callers: []server.Caller{{Name: "blog", Token: "c"}}, WorkerToken: "w"}, slog.New(slog.DiscardHandler))
+			handler, err := server.New(st, server.Config{WorkerToken: "w"}, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatal(err)
 			}

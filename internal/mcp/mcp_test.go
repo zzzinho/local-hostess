@@ -100,7 +100,7 @@ func newHarness(t *testing.T, o options) *harness {
 	t.Cleanup(func() { st.Close() })
 	h.st = st
 	log := slog.New(slog.NewTextHandler(h.logs, nil))
-	handler, err := server.New(st, server.Config{Callers: []server.Caller{{Name: "blog", Token: "caller"}}, WorkerToken: "worker"}, log)
+	handler, err := server.New(st, server.Config{WorkerToken: "worker"}, log)
 	if err != nil {
 		t.Fatal(err)
 	}

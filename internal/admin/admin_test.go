@@ -37,7 +37,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { st.Close() })
 	h.st = st
-	h.h, err = New(st, Config{Token: "admin", CallerTokens: []string{"caller", "other"}, WorkerToken: "worker", Now: now}, slog.New(slog.DiscardHandler))
+	h.h, err = New(st, Config{Token: "admin", WorkerToken: "worker", Now: now}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,15 +113,13 @@ func TestNewRequiresDistinctToken(t *testing.T) {
 		token   string
 		wantErr bool
 	}{
-		{"다른 두 토큰과 다른 관리자 토큰", "admin", false},
+		{"워커 토큰과 다른 관리자 토큰", "admin", false},
 		{"관리자 토큰 없음", "", true},
-		{"호출자 토큰과 같음", "caller", true},
-		{"두 번째 호출자의 토큰과 같음", "other", true},
 		{"워커 토큰과 같음", "worker", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := New(nil, Config{Token: tt.token, CallerTokens: []string{"caller", "other"}, WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
+			_, err := New(nil, Config{Token: tt.token, WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
 			if (err != nil) != tt.wantErr {
 				t.Errorf("err = %v", err)
 			}
@@ -173,13 +171,19 @@ func TestLogin(t *testing.T) {
 	}{
 		{name: "관리자 토큰은 세션 발급", token: "admin", ok: true},
 		{name: "TLS 를 끝낸 프록시 뒤에서는 Secure 쿠키", token: "admin", header: []string{"X-Forwarded-Proto", "https"}, ok: true, secure: true},
-		{name: "호출자 토큰은 거절", token: "caller"},
+		{name: "발급한 API 키로는 로그인 거절", token: "{key}"},
 		{name: "워커 토큰은 거절", token: "worker"},
 		{name: "빈 토큰은 거절", token: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			w := newHarness(t).do("POST", "/login", url.Values{"token": {tt.token}}, tt.header...)
+			h := newHarness(t)
+			issued, err := h.st.IssueKey(context.Background(), "blog")
+			if err != nil {
+				t.Fatal(err)
+			}
+			token := strings.ReplaceAll(tt.token, "{key}", issued.Secret)
+			w := h.do("POST", "/login", url.Values{"token": {token}}, tt.header...)
 			cookies := w.Result().Cookies()
 			if !tt.ok {
 				if w.Code != http.StatusUnauthorized || len(cookies) != 0 {
@@ -191,7 +195,7 @@ func TestLogin(t *testing.T) {
 				t.Fatalf("got %d %v", w.Code, cookies)
 			}
 			c := cookies[0]
-			if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Secure != tt.secure || strings.Contains(c.Value, tt.token) {
+			if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Secure != tt.secure || strings.Contains(c.Value, token) {
 				t.Errorf("cookie = %+v", c)
 			}
 		})
@@ -383,7 +387,7 @@ func TestHeadline(t *testing.T) {
 func TestPortsServeOnlyTheirPaths(t *testing.T) {
 	h := newHarness(t)
 	h.login()
-	apiHandler, err := server.New(h.st, server.Config{Callers: []server.Caller{{Name: "blog", Token: "caller"}}, WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
+	apiHandler, err := server.New(h.st, server.Config{WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -34,7 +33,6 @@ const (
 )
 
 type Config struct {
-	Callers     []Caller
 	WorkerToken string
 }
 
@@ -44,17 +42,12 @@ type server struct {
 }
 
 func New(st *store.Store, cfg Config, log *slog.Logger) (http.Handler, error) {
-	if len(cfg.Callers) == 0 || cfg.WorkerToken == "" {
-		return nil, errors.New("at least one caller and a worker token are required")
-	}
-	for _, c := range cfg.Callers {
-		if c.Token == cfg.WorkerToken {
-			return nil, fmt.Errorf("호출자 %s 의 토큰이 워커 토큰과 같음", c.Name)
-		}
+	if cfg.WorkerToken == "" {
+		return nil, errors.New("a worker token is required")
 	}
 	s := &server{store: st, log: log}
 	mux := http.NewServeMux()
-	caller, worker := requireCaller(cfg.Callers), requireToken(cfg.WorkerToken)
+	caller, worker := s.requireCaller, requireToken(cfg.WorkerToken)
 	mux.Handle("POST /v1/jobs", caller(s.create))
 	mux.Handle("GET /v1/jobs/{id}", caller(s.get))
 	// seen 을 거치지 않아 워커 목록에 흔적이 없는 접속·토큰 확인용.
@@ -72,7 +65,8 @@ func requireToken(token string) func(http.HandlerFunc) http.Handler {
 	want := sha256.Sum256([]byte(token))
 	return func(next http.HandlerFunc) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			given, ok := bearer(r)
+			token, ok := bearer(r)
+			given := sha256.Sum256([]byte(token))
 			if !ok || subtle.ConstantTimeCompare(given[:], want[:]) != 1 {
 				writeError(w, http.StatusUnauthorized, "unauthorized")
 				return
@@ -82,34 +76,29 @@ func requireToken(token string) func(http.HandlerFunc) http.Handler {
 	}
 }
 
-// requireCaller 는 토큰의 주인을 handler 에 전달. 모든 토큰과 비교해 걸린 시간에 위치가 드러나지 않음.
-func requireCaller(callers []Caller) func(callerHandler) http.Handler {
-	want := make([][sha256.Size]byte, len(callers))
-	for i, c := range callers {
-		want[i] = sha256.Sum256([]byte(c.Token))
-	}
-	return func(next callerHandler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			given, ok := bearer(r)
-			found := -1
-			for i := range want {
-				found = subtle.ConstantTimeSelect(subtle.ConstantTimeCompare(given[:], want[i][:]), i, found)
-			}
-			if !ok || found < 0 {
-				writeError(w, http.StatusUnauthorized, "unauthorized")
-				return
-			}
-			next(w, r, callers[found].Name)
-		})
-	}
+// requireCaller 는 키의 주인을 handler 에 전달. 요청마다 DB 조회라 발급과 폐기가 바로 반영.
+func (s *server) requireCaller(next callerHandler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var caller api.Caller
+		err := store.ErrUnknownKey
+		if key, ok := bearer(r); ok {
+			caller, err = s.store.Authenticate(r.Context(), key)
+		}
+		switch {
+		case errors.Is(err, store.ErrUnknownKey):
+			writeError(w, http.StatusUnauthorized, "unauthorized")
+		case err != nil:
+			s.fail(w, err)
+		default:
+			next(w, r, caller)
+		}
+	})
 }
 
 type callerHandler func(w http.ResponseWriter, r *http.Request, caller api.Caller)
 
-// bearer 는 요청 토큰의 해시.
-func bearer(r *http.Request) ([sha256.Size]byte, bool) {
-	given, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	return sha256.Sum256([]byte(given)), ok
+func bearer(r *http.Request) (string, bool) {
+	return strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
 // seen 은 워커 요청을 받을 때마다 마지막 접속 시각 갱신.
