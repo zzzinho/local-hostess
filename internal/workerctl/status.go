@@ -287,7 +287,7 @@ func (c *CLI) print(f facts, server, claudeVersion string) {
 	row("버전", version)
 
 	logs := c.Paths.Log()
-	if f.alive && st != nil && !st.Service {
+	if st != nil && !st.Service {
 		logs = "`worker run` 을 실행한 터미널"
 	}
 	row("로그", logs)
