@@ -118,3 +118,27 @@ func TestRunFailures(t *testing.T) {
 		})
 	}
 }
+
+func TestDescribe(t *testing.T) {
+	const version = `if [ "$1" = --version ]; then echo "9.9.9 (Claude Code)"; exit 0; fi; `
+	expiry := time.Date(2027, 1, 16, 14, 58, 13, 573e6, time.UTC)
+	tests := []struct {
+		name   string
+		status string
+		expiry time.Time
+	}{
+		{"로그인 만료 시각을 읽음", `echo '{"loggedIn":true,"email":"a@example.com","orgId":"o","loginExpiresAt":"2027-01-16T14:58:13.573Z"}'`, expiry},
+		{"필드가 없으면 알 수 없음", `echo '{"loggedIn":true,"email":"a@example.com"}'`, time.Time{}},
+		{"해석할 수 없는 값은 알 수 없음", `echo '{"loginExpiresAt":"soon"}'`, time.Time{}},
+		{"JSON 이 아니면 알 수 없음", `echo 'Logged in as a@example.com'`, time.Time{}},
+		{"로그아웃이면 알 수 없음", `echo '{"loggedIn":false}'; exit 1`, time.Time{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := fakeClaude(t, version+tt.status).Describe(context.Background())
+			if got.Version != "9.9.9 (Claude Code)" || !got.LoginExpiresAt.Equal(tt.expiry) {
+				t.Errorf("got %+v", got)
+			}
+		})
+	}
+}

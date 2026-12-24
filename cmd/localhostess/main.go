@@ -107,6 +107,11 @@ func runWorker(ctx context.Context, args []string, log *slog.Logger) error {
 	fs.DurationVar(&cfg.Timeout, "timeout", 10*time.Minute, "maximum run time of one job")
 	fs.DurationVar(&cfg.RateLimitRest, "rate-limit-rest", 5*time.Minute, "rest after a rate limit")
 	bin := fs.String("claude", "claude", "claude executable")
+	host, err := os.Hostname()
+	if err != nil {
+		host = "worker"
+	}
+	fs.StringVar(&cfg.Name, "name", host, "worker name shown in the admin UI")
 	fs.Parse(args)
 	cfg.Token = os.Getenv(workerTokenEnv)
 	if cfg.Token == "" {

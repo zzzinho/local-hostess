@@ -21,6 +21,8 @@ type runnerFunc func(context.Context) llm.Result
 
 func (f runnerFunc) Run(ctx context.Context, _ api.JobRequest) llm.Result { return f(ctx) }
 
+func (f runnerFunc) Describe(context.Context) llm.Info { return llm.Info{Version: "fake 1"} }
+
 func always(r llm.Result) runnerFunc { return func(context.Context) llm.Result { return r } }
 
 func TestRun(t *testing.T) {
@@ -102,6 +104,69 @@ func TestRun(t *testing.T) {
 			}
 			if job.Status != tt.status || job.Reason != tt.reason {
 				t.Errorf("job = (%s, %q), want (%s, %q)", job.Status, job.Reason, tt.status, tt.reason)
+			}
+		})
+	}
+}
+
+// 워커의 자기 보고와 시도 이력이 서버에 남는지 확인.
+func TestRunReports(t *testing.T) {
+	tests := []struct {
+		name   string
+		result llm.Result
+		reason string
+		kind   api.OutcomeKind
+	}{
+		{"로그아웃 워커는 멈춘 이유를 남김", llm.Result{Verdict: llm.LoggedOut, Reason: "logged out"}, "logged out", api.WorkerError},
+		{"종료한 워커는 토큰 수를 남기고 멈춤", llm.Result{Verdict: llm.Succeeded, InputTokens: 7, OutputTokens: 3}, "워커 종료", api.Success},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, err := store.Open(filepath.Join(t.TempDir(), "jobs.db"), store.Options{Lease: time.Minute, TTL: time.Hour, MaxAttempts: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			handler, err := server.New(st, server.Config{CallerToken: "c", WorkerToken: "w"}, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(handler)
+			defer srv.Close()
+			id, err := st.Create(context.Background(), api.JobRequest{Model: "m", Prompt: "p"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			defer stop()
+			runner := runnerFunc(func(context.Context) llm.Result {
+				if tt.result.Verdict == llm.Succeeded {
+					stop()
+				}
+				return tt.result
+			})
+			w, err := New(Config{Name: "box", Server: srv.URL, Token: "w", Heartbeat: time.Hour, Timeout: time.Minute, RateLimitRest: time.Hour},
+				runner, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.Run(ctx)
+
+			o, err := st.Overview(context.Background())
+			if err != nil || len(o.Workers) != 1 {
+				t.Fatalf("workers = %+v, %v", o.Workers, err)
+			}
+			got := o.Workers[0]
+			if got.Name != "box" || got.State != api.Stopped || got.Reason != tt.reason || got.RunnerVersion != "fake 1" {
+				t.Errorf("worker = %+v", got)
+			}
+			d, err := st.Detail(context.Background(), id)
+			if err != nil || len(d.History) != 1 {
+				t.Fatalf("history = %+v, %v", d.History, err)
+			}
+			a := d.History[0]
+			if a.WorkerName != "box" || a.Kind != tt.kind || a.InputTokens != tt.result.InputTokens || a.OutputTokens != tt.result.OutputTokens {
+				t.Errorf("attempt = %+v", a)
 			}
 		})
 	}
