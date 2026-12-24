@@ -53,6 +53,10 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (http.Handler, error) {
 	caller, worker := requireToken(cfg.CallerToken), requireToken(cfg.WorkerToken)
 	mux.Handle("POST /v1/jobs", caller(s.create))
 	mux.Handle("GET /v1/jobs/{id}", caller(s.get))
+	// seen 을 거치지 않아 워커 목록에 흔적이 없는 접속·토큰 확인용.
+	mux.Handle("GET /v1/worker/ping", worker(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
 	mux.Handle("POST /v1/worker/status", worker(s.status))
 	mux.Handle("POST /v1/worker/claim", worker(s.seen(s.claim)))
 	mux.Handle("POST /v1/worker/jobs/{id}/heartbeat", worker(s.seen(s.heartbeat)))
