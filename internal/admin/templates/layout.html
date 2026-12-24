@@ -31,7 +31,7 @@
 {{define "time"}}{{if .Exact}}<time datetime="{{.ISO}}" title="{{.Exact}}">{{.Relative}}</time>{{else}}<span class="muted">-</span>{{end}}{{end}}
 
 {{define "jobtable"}}
-<table class="stack">
+<table class="stack jobs">
 <thead><tr><th>ID</th><th>상태</th><th>모델</th><th class="num">차감</th><th>등록</th><th class="num" title="등록 또는 다시 실행부터 종료까지">걸린 시간</th><th>실패 이유</th></tr></thead>
 <tbody>
 {{range .}}
