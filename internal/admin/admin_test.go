@@ -3,6 +3,7 @@ package admin
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -459,6 +460,55 @@ func TestTargetIsShown(t *testing.T) {
 			h.login()
 			id := h.job(tt.status, tt.req, "r", "")
 			body := h.do("GET", strings.ReplaceAll(tt.path, "{id}", id), nil).Body.String()
+			for _, want := range tt.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing %q\n%s", want, body)
+				}
+			}
+			for _, absent := range tt.absent {
+				if strings.Contains(body, absent) {
+					t.Errorf("unexpected %q", absent)
+				}
+			}
+		})
+	}
+}
+
+func TestCallerIsShown(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	create := func(caller api.Caller, model string) string {
+		id, err := h.st.Create(context.Background(), caller, api.JobRequest{Model: model, Prompt: "p"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	// 첫 쪽을 넘기는 report 의 대기 작업과 blog 의 대기 작업 하나.
+	blogJob := create("blog", "blog-model")
+	for range store.PageSize + 1 {
+		create("report", "report-model")
+	}
+	tests := []struct {
+		name   string
+		path   string
+		want   []string
+		absent []string
+	}{
+		{"목록의 호출자", "/jobs?caller=blog", []string{`data-label="호출자">blog<`}, []string{`data-label="호출자">report<`}},
+		{"상세의 호출자", "/jobs/" + blogJob, []string{`<dt>호출자</dt><dd class="reason">blog</dd>`}, nil},
+		{"호출자 거르기는 상태 링크와 다음 쪽에도 유지", "/jobs?status=queued&caller=report", []string{
+			`href="/jobs?caller=report&amp;status=failed"`, `href="/jobs?caller=report&amp;page=2&amp;status=queued"`, `href="/jobs?status=queued"`,
+		}, []string{"blog-model"}},
+		{"호출자와 상태를 함께 거름", "/jobs?status=failed&caller=blog", []string{"해당하는 작업 없음"}, nil},
+		{"모르는 호출자는 전체", "/jobs?caller=nobody", []string{`data-label="호출자">report<`}, []string{"nobody"}},
+		{"개요의 호출자별 대기 수", "/", []string{
+			`href="/jobs?caller=blog&amp;status=queued">blog <b>1</b>`, fmt.Sprintf("report <b>%d</b>", store.PageSize+1),
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := h.do("GET", tt.path, nil).Body.String()
 			for _, want := range tt.want {
 				if !strings.Contains(body, want) {
 					t.Errorf("missing %q\n%s", want, body)

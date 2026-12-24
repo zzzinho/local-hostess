@@ -15,7 +15,7 @@ a { color: var(--link); }
 header { display: flex; align-items: center; gap: 1.25rem; padding: .5rem 1rem; border-bottom: 1px solid var(--line); }
 header nav { display: flex; gap: 1rem; }
 header form { margin-left: auto; }
-[aria-current="page"] { font-weight: 700; text-decoration: none; color: var(--fg); }
+[aria-current="page"], [aria-current="true"] { font-weight: 700; text-decoration: none; color: var(--fg); }
 main, #stale { max-width: 76rem; margin: 0 auto; padding: 0 1rem; }
 main { padding-bottom: 3rem; }
 #stale { padding-block: .5rem; color: var(--bad); font-weight: 700; }

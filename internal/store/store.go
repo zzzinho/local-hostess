@@ -79,6 +79,7 @@ CREATE TABLE jobs (
 );
 CREATE INDEX jobs_status ON jobs (status, created_at);
 CREATE INDEX jobs_created ON jobs (created_at);
+CREATE INDEX jobs_caller ON jobs (caller, created_at);
 -- 배정이 호출자별 첫 대기 작업만 읽도록.
 CREATE INDEX jobs_queue ON jobs (target, caller, created_at) WHERE status = 'queued';
 -- 거의 모든 요청에서 도는 만료 확인이 대기 작업 전체를 읽지 않도록.
@@ -342,23 +343,30 @@ func (s *Store) Claim(ctx context.Context, target api.Target, only api.Caller, w
 // Waiting 은 target 의 대기 작업이 있는 호출자와 그 수. 이름순.
 func (s *Store) Waiting(ctx context.Context, target api.Target) ([]api.CallerBacklog, error) {
 	var waiting []api.CallerBacklog
-	err := s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
-		rows, err := tx.QueryContext(ctx,
-			`SELECT caller, count(*) FROM jobs WHERE status = 'queued' AND target = ? GROUP BY caller ORDER BY caller`, target)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var b api.CallerBacklog
-			if err := rows.Scan(&b.Caller, &b.Count); err != nil {
-				return err
-			}
-			waiting = append(waiting, b)
-		}
-		return rows.Err()
+	err := s.tx(ctx, func(tx *sql.Tx, _ time.Time) (err error) {
+		waiting, err = callerBacklogs(ctx, tx, target)
+		return err
 	})
 	return waiting, err
+}
+
+// callerBacklogs 의 빈 target 은 전체.
+func callerBacklogs(ctx context.Context, tx *sql.Tx, target api.Target) ([]api.CallerBacklog, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT caller, count(*) FROM jobs WHERE status = 'queued' AND ?1 IN ('', target) GROUP BY caller ORDER BY caller`, target)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var waiting []api.CallerBacklog
+	for rows.Next() {
+		var b api.CallerBacklog
+		if err := rows.Scan(&b.Caller, &b.Count); err != nil {
+			return nil, err
+		}
+		waiting = append(waiting, b)
+	}
+	return waiting, rows.Err()
 }
 
 func (s *Store) Heartbeat(ctx context.Context, id, token string) error {

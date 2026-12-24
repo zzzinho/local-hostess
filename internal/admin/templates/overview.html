@@ -4,6 +4,14 @@
 <p>{{if .Waiting}}{{.Waiting}}{{else}}대기 작업 없음{{end}}</p>
 </section>
 {{if .SessionWaiting}}<p>세션 {{.SessionWaiting}} <span class="muted">(Claude Code 세션에서 가져갈 때까지 대기)</span></p>{{end}}
+{{if .Callers}}
+<h2>호출자별 대기</h2>
+<ul class="counts">
+{{range .Callers}}
+<li><a href="{{.Href}}">{{.Name}} <b>{{.Count}}</b></a></li>
+{{end}}
+</ul>
+{{end}}
 
 <h2>워커</h2>
 {{if .Workers}}

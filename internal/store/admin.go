@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/zzzinho/squidward/internal/api"
@@ -58,9 +59,11 @@ type Backlog struct {
 type Overview struct {
 	Counts map[api.Status]int
 	// Queued 는 대상별 대기 작업. 대기 작업이 없는 대상은 항목 없음.
-	Queued       map[api.Target]Backlog
-	Workers      []Worker
-	RecentFailed []JobSummary
+	Queued map[api.Target]Backlog
+	// QueuedByCaller 는 두 대상을 합친 호출자별 대기 수. 이름순.
+	QueuedByCaller []api.CallerBacklog
+	Workers        []Worker
+	RecentFailed   []JobSummary
 }
 
 func (s *Store) Overview(ctx context.Context) (Overview, error) {
@@ -83,6 +86,9 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 			return err
 		}
 		if o.Queued, err = backlogs(ctx, tx); err != nil {
+			return err
+		}
+		if o.QueuedByCaller, err = callerBacklogs(ctx, tx, ""); err != nil {
 			return err
 		}
 		if o.Workers, err = s.workers(ctx, tx); err != nil {
@@ -114,12 +120,26 @@ func backlogs(ctx context.Context, tx *sql.Tx) (map[api.Target]Backlog, error) {
 	return queued, rows.Err()
 }
 
-// List 는 최신순 한 쪽. status 가 비면 전체, page 는 1부터. more 는 다음 쪽 존재 여부.
-func (s *Store) List(ctx context.Context, status api.Status, page int) (jobs []JobSummary, more bool, err error) {
+// Filter 의 빈 값은 전체.
+type Filter struct {
+	Status api.Status
+	Caller api.Caller
+}
+
+// List 는 최신순 한 쪽. page 는 1부터. more 는 다음 쪽 존재 여부.
+func (s *Store) List(ctx context.Context, f Filter, page int) (jobs []JobSummary, more bool, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
-		where, args := "", []any{}
-		if status != "" {
-			where, args = "WHERE status = ? ", append(args, status)
+		var conditions []string
+		var args []any
+		if f.Status != "" {
+			conditions, args = append(conditions, "status = ?"), append(args, f.Status)
+		}
+		if f.Caller != "" {
+			conditions, args = append(conditions, "caller = ?"), append(args, f.Caller)
+		}
+		where := ""
+		if len(conditions) > 0 {
+			where = "WHERE " + strings.Join(conditions, " AND ") + " "
 		}
 		args = append(args, PageSize+1, (max(page, 1)-1)*PageSize)
 		jobs, err = summaries(ctx, tx, where+`ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`, args...)
@@ -129,6 +149,27 @@ func (s *Store) List(ctx context.Context, status api.Status, page int) (jobs []J
 		jobs, more = jobs[:PageSize], true
 	}
 	return jobs, more, err
+}
+
+// Callers 는 작업이 남아 있는 호출자. 설정에서 뺀 호출자도 포함. 이름순.
+func (s *Store) Callers(ctx context.Context) ([]api.Caller, error) {
+	var callers []api.Caller
+	err := s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT caller FROM jobs ORDER BY caller`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c api.Caller
+			if err := rows.Scan(&c); err != nil {
+				return err
+			}
+			callers = append(callers, c)
+		}
+		return rows.Err()
+	})
+	return callers, err
 }
 
 func summaries(ctx context.Context, tx *sql.Tx, clause string, args ...any) ([]JobSummary, error) {

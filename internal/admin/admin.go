@@ -225,13 +225,24 @@ func (a *admin) jobs(w http.ResponseWriter, r *http.Request) {
 	}
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	page = min(max(page, 1), 1<<30)
-	jobs, more, err := a.store.List(r.Context(), status, page)
+	callers, err := a.store.Callers(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	// 모르는 이름은 모르는 상태와 같이 전체.
+	caller := api.Caller(r.URL.Query().Get("caller"))
+	if !slices.Contains(callers, caller) {
+		caller = ""
+	}
+	filter := store.Filter{Status: status, Caller: caller}
+	jobs, more, err := a.store.List(r.Context(), filter, page)
 	if err != nil {
 		a.fail(w, err)
 		return
 	}
 	a.render(w, "jobs", http.StatusOK,
-		view{Title: "작업", Nav: "jobs", SignedIn: true, Refresh: true, Data: listOf(jobs, status, page, more, a.now())})
+		view{Title: "작업", Nav: "jobs", SignedIn: true, Refresh: true, Data: listOf(jobs, filter, callers, page, more, a.now())})
 }
 
 func (a *admin) job(w http.ResponseWriter, r *http.Request) {
