@@ -19,7 +19,7 @@ export TMPDIR=$T/tmp
 WORKER_TOKEN=$(openssl rand -hex 24)
 ADMIN_TOKEN=$(openssl rand -hex 24)
 export SQUIDWARD_WORKER_TOKEN=$WORKER_TOKEN SQUIDWARD_ADMIN_TOKEN=$ADMIN_TOKEN
-SCENARIOS="a b c d e f g h i j k l m n o p q r s t u v w x y z aa"
+SCENARIOS="a b c d e f g h i j k l m n o p q r s t u v w x y z aa ab"
 GROUPS_PIDS=()
 
 descendants() {
@@ -587,6 +587,39 @@ group_callers() { # x, y, z
 	report z $? "완료된 상대 작업의 조회: blog=$blog_sees, report=$report_sees, 응답 $CODE $BODY"
 }
 
+group_agent() { # ab
+	start_server
+	echo "$WORKER_TOKEN" | session_env "$BIN" worker setup --server "$URL" --name poc-agent >"$D/setup.out" 2>&1
+	submit "$(session_job 'Reply with exactly the word pong.')"
+	call POST /v1/jobs "$REPORT_KEY" "$(session_job 'config.txt 의 request_timeout 값을 알려줘.')"
+	jq -nc --arg c "$BIN" --arg h "$D/sq-mcp" '{mcpServers:{squidward:{command:$c,args:["mcp"],env:{SQUIDWARD_HOME:$h}}}}' >"$D/mcp.json"
+	mkdir -p "$D/cwd/.claude/agents"
+	cp "$ROOT/agents/squidward.md" "$D/cwd/.claude/agents/"
+	echo 'request_timeout = 47s' >"$D/cwd/config.txt"
+	echo 'report 가 보낸 squidward 작업 하나 처리해 줘.' |
+		(cd "$D/cwd" && CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 session_env claude -p --model "$MODEL" --setting-sources project --strict-mcp-config \
+			--mcp-config "$D/mcp.json" --no-session-persistence --tools Read,Grep,Glob,Agent --allowedTools 'mcp__squidward,Read(./**),Agent' \
+			--output-format stream-json --verbose) >"$D/claude.jsonl" 2>"$D/claude.log"
+
+	# 서브에이전트의 호출은 parent_tool_use_id 가 있음.
+	local uses taken others sent denied
+	uses=$(jq -c 'select(.type == "assistant") | (.parent_tool_use_id != null) as $sub | .message.content[]? | select(.type == "tool_use") | {sub: $sub, name, input}' "$D/claude.jsonl")
+	taken=$(jq -r 'select(.name == "mcp__squidward__next_job") | (if .sub then "서브" else "메인" end) + ":" + (.input.program // "")' <<<"$uses" | sort -u | tr '\n' ' ')
+	others=$(jq -r 'select(.sub and (.name | IN("Read", "Grep", "Glob", "mcp__squidward__next_job") | not)) | .name' <<<"$uses" | tr '\n' ' ')
+	sent=$(jq -r 'select((.sub | not) and .name == "mcp__squidward__finish_job") | .input.result' <<<"$uses" | tr '\n' ' ')
+	denied=$(jq -r 'select(.type == "result") | .permission_denials[]?.tool_name' "$D/claude.jsonl" | sort -u | tr '\n' ' ')
+	[ "$taken" = "서브:report " ] && [ -z "$others" ] && grep -q 47 <<<"$sent" && [ "$denied" = "mcp__squidward__finish_job " ]
+	report ab $? "가져온 곳:호출자=$taken, 서브의 다른 도구=${others:-없음}, 메인이 전송하려던 결과=$(head -c 80 <<<"$sent"), 거부=${denied:-없음}"
+
+	# claude 가 남기는 서브에이전트 기록 중 이 임시 디렉터리의 것만 삭제.
+	local records
+	records=$HOME/.claude/projects/$(cd "$D/cwd" && pwd -P | sed 's/[^A-Za-z0-9]/-/g')
+	if [ -d "$records" ]; then
+		find "$records" -type f -path '*/subagents/agent-*.meta.json' -delete
+		find "$records" -depth -type d -empty -delete
+	fi
+}
+
 # ---- 실행 ----
 
 START=$(date +%s)
@@ -613,6 +646,7 @@ run_wave() { # 그룹 이름. claude 동시 실행 4개 이하가 되도록 묶�
 run_wave basic schema offline kill
 run_wave model logout tools mention
 run_wave admin service session callers keys
+run_wave agent
 
 failed=0
 for s in $SCENARIOS; do
