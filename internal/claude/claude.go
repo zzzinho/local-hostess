@@ -76,20 +76,30 @@ func (r Runner) Run(ctx context.Context, req api.JobRequest) llm.Result {
 	}
 
 	result, needsAuthCheck := classify(stdout, stderr, len(req.JSONSchema) > 0)
-	if needsAuthCheck && r.loggedOut(ctx, cwd) {
-		result.Verdict = llm.LoggedOut
-		result.Reason = "로그인 필요: claude auth status 가 로그아웃 상태"
+	if needsAuthCheck {
+		// 확인 자체의 실패는 로그아웃으로 보지 않음.
+		if in, err := r.loggedIn(ctx, cwd); err == nil && !in {
+			result.Verdict = llm.LoggedOut
+			result.Reason = "로그인 필요: claude auth status 가 로그아웃 상태"
+		}
 	}
 	return result
 }
 
-// loggedOut 은 `claude auth status` 의 exit code 1 을 로그아웃으로 판정.
-func (r Runner) loggedOut(ctx context.Context, cwd string) bool {
+// LoggedIn 은 `claude auth status` 의 exit code 0 을 로그인, 1 을 로그아웃으로 판정. 그 밖은 오류.
+func (r Runner) LoggedIn(ctx context.Context) (bool, error) {
+	return r.loggedIn(ctx, os.TempDir())
+}
+
+func (r Runner) loggedIn(ctx context.Context, cwd string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	_, _, err := r.exec(ctx, cwd, nil, "auth", "status")
 	var exit *exec.ExitError
-	return errors.As(err, &exit) && exit.ExitCode() == 1
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Describe 는 claude 의 버전과 로그인 만료 시각.
