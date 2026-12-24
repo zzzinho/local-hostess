@@ -38,6 +38,8 @@ func TestRequests(t *testing.T) {
 	}{
 		{"호출자의 작업 등록", "POST", "/v1/jobs", "caller", "", job, 202},
 		{"워커의 claim 은 작업이 없으면 204", "POST", "/v1/worker/claim", "worker", "", "", 204},
+		{"워커 토큰의 ping 은 204", "GET", "/v1/worker/ping", "worker", "", "", 204},
+		{"호출자 토큰의 ping 은 거절", "GET", "/v1/worker/ping", "caller", "", "", 401},
 		{"토큰이 없으면 거절", "POST", "/v1/jobs", "", "", job, 401},
 		{"워커 토큰의 작업 등록은 거절", "POST", "/v1/jobs", "worker", "", job, 401},
 		{"호출자 토큰의 claim 은 거절", "POST", "/v1/worker/claim", "caller", "", "", 401},

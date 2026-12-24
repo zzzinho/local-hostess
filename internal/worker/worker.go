@@ -37,7 +37,44 @@ var (
 	errLeaseLost    = errors.New("lease lost")
 )
 
+// Cause 는 일하지 않는 까닭의 분류.
+type Cause string
+
+const (
+	CauseShutdown  Cause = "shutdown"
+	CauseToken     Cause = "token"
+	CauseLogin     Cause = "login"
+	CauseRunner    Cause = "runner"
+	CauseRateLimit Cause = "rate_limit"
+)
+
+// Snapshot 은 이 머신에 남기는 워커 상태. 토큰, 프롬프트, 결과, 계정 정보 없음.
+type Snapshot struct {
+	State      api.WorkerState `json:"state"`
+	Cause      Cause           `json:"cause,omitempty"`
+	Reason     string          `json:"reason,omitempty"`
+	Until      time.Time       `json:"until,omitzero"`
+	JobID      string          `json:"job_id,omitempty"`
+	JobStarted time.Time       `json:"job_started_at,omitzero"`
+	// Connected 는 서버에 보낸 마지막 요청의 성공 여부.
+	Connected      bool      `json:"connected"`
+	Version        string    `json:"version"`
+	RunnerVersion  string    `json:"runner_version,omitempty"`
+	LoginExpiresAt time.Time `json:"login_expires_at,omitzero"`
+}
+
+// Version 은 빌드 정보의 모듈 버전.
+func Version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return info.Main.Version
+	}
+	return "unknown"
+}
+
 type Config struct {
+	// Observe 는 상태가 바뀔 때마다 호출. 호출은 겹치지 않음.
+	Observe func(Snapshot)
+
 	// Name 은 관리자 화면에 보이는 워커 이름.
 	Name          string
 	Server        string
@@ -47,13 +84,22 @@ type Config struct {
 	RateLimitRest time.Duration
 }
 
+type stopError struct {
+	cause  Cause
+	reason string
+}
+
+func (e *stopError) Error() string { return e.reason }
+
 type Worker struct {
 	cfg    Config
 	runner llm.Runner
 	log    *slog.Logger
 
-	mu     sync.Mutex
-	status api.WorkerStatus
+	mu       sync.Mutex
+	status   api.WorkerStatus
+	snapshot Snapshot
+	observed Snapshot
 	// unsent 는 마지막 보고가 실패했다는 표시.
 	unsent bool
 	// sending 은 보고를 직렬화해 옛 상태가 새 상태를 덮지 않게 함.
@@ -68,16 +114,30 @@ func New(cfg Config, runner llm.Runner, log *slog.Logger) (*Worker, error) {
 		return nil, errors.New("heartbeat, timeout and rate limit rest must be positive")
 	}
 	cfg.Server = strings.TrimRight(cfg.Server, "/")
-	version := "unknown"
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-		version = info.Main.Version
+	status := api.WorkerStatus{ID: rand.Text(), Name: cfg.Name, Version: Version(), State: api.Idle}
+	w := &Worker{cfg: cfg, runner: runner, log: log, status: status}
+	w.snapshot = Snapshot{State: api.Idle, Version: status.Version}
+	return w, nil
+}
+
+// update 는 상태를 바꾸고, 바뀐 것이 있으면 Observe 에 전달.
+func (w *Worker) update(change func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	change()
+	if w.cfg.Observe != nil && w.snapshot != w.observed {
+		w.observed = w.snapshot
+		w.cfg.Observe(w.snapshot)
 	}
-	status := api.WorkerStatus{ID: rand.Text(), Name: cfg.Name, Version: version, State: api.Idle}
-	return &Worker{cfg: cfg, runner: runner, log: log, status: status}, nil
+}
+
+func (w *Worker) connected(err error) {
+	w.update(func() { w.snapshot.Connected = err == nil })
 }
 
 // Run 은 ctx 가 끝나면 nil, 워커가 더는 일할 수 없으면 이유를 담은 오류를 반환.
 func (w *Worker) Run(ctx context.Context) error {
+	w.update(func() {})
 	w.describe(ctx)
 	w.announce(ctx)
 
@@ -92,12 +152,16 @@ func (w *Worker) Run(ctx context.Context) error {
 
 	stopTick()
 	<-ticked
-	reason := "워커 종료"
-	if err != nil {
-		reason = err.Error()
+	cause, reason := CauseShutdown, "워커 종료"
+	var stopped *stopError
+	switch {
+	case errors.Is(err, errUnauthorized):
+		cause, reason = CauseToken, err.Error()
+	case errors.As(err, &stopped):
+		cause, reason = stopped.cause, stopped.reason
 	}
-	if !errors.Is(err, errUnauthorized) {
-		w.setState(api.Stopped, time.Time{}, reason)
+	w.setState(api.Stopped, time.Time{}, cause, reason)
+	if cause != CauseToken {
 		w.announce(context.WithoutCancel(ctx))
 	}
 	return err
@@ -110,6 +174,9 @@ func (w *Worker) loop(ctx context.Context) error {
 			w.announce(ctx)
 		}
 		claim, err := w.claim(ctx)
+		if ctx.Err() == nil {
+			w.connected(err)
+		}
 		if errors.Is(err, errUnauthorized) {
 			return err
 		}
@@ -125,19 +192,23 @@ func (w *Worker) loop(ctx context.Context) error {
 		if claim == nil {
 			continue
 		}
-		w.setState(api.Busy, time.Time{}, "")
+		w.update(func() { w.snapshot.JobID, w.snapshot.JobStarted = claim.ID, time.Now() })
+		w.setState(api.Busy, time.Time{}, "", "")
 		w.announce(ctx)
 		result := w.handle(ctx, claim)
+		w.update(func() { w.snapshot.JobID, w.snapshot.JobStarted = "", time.Time{} })
 		switch result.Verdict {
-		case llm.LoggedOut, llm.Unavailable:
-			return errors.New(result.Reason)
+		case llm.LoggedOut:
+			return &stopError{CauseLogin, result.Reason}
+		case llm.Unavailable:
+			return &stopError{CauseRunner, result.Reason}
 		case llm.RateLimited:
 			w.log.Warn("rate limited, resting", "for", w.cfg.RateLimitRest)
-			w.setState(api.Resting, time.Now().Add(w.cfg.RateLimitRest), result.Reason)
+			w.setState(api.Resting, time.Now().Add(w.cfg.RateLimitRest), CauseRateLimit, result.Reason)
 			w.announce(ctx)
 			sleep(ctx, w.cfg.RateLimitRest)
 		}
-		w.setState(api.Idle, time.Time{}, "")
+		w.setState(api.Idle, time.Time{}, "", "")
 		w.announce(ctx)
 	}
 	return nil
@@ -163,16 +234,22 @@ func (w *Worker) tick(ctx context.Context) {
 
 func (w *Worker) describe(ctx context.Context) {
 	info := w.runner.Describe(ctx)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.status.RunnerVersion = info.Version
-	w.status.LoginExpiresAt = optional(info.LoginExpiresAt)
+	w.update(func() {
+		w.status.RunnerVersion = info.Version
+		w.status.LoginExpiresAt = optional(info.LoginExpiresAt)
+		w.snapshot.RunnerVersion, w.snapshot.LoginExpiresAt = info.Version, info.LoginExpiresAt
+	})
 }
 
-func (w *Worker) setState(state api.WorkerState, until time.Time, reason string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.status.State, w.status.Until, w.status.Reason = state, optional(until), reason
+// setState 의 reason 은 서버에 보고하는 문구. 한도 초과의 문구는 claude 출력이라 이 머신의 상태에는 남기지 않음.
+func (w *Worker) setState(state api.WorkerState, until time.Time, cause Cause, reason string) {
+	w.update(func() {
+		w.status.State, w.status.Until, w.status.Reason = state, optional(until), reason
+		if cause == CauseRateLimit {
+			reason = "한도 초과"
+		}
+		w.snapshot.State, w.snapshot.Until, w.snapshot.Cause, w.snapshot.Reason = state, until, cause, reason
+	})
 }
 
 func (w *Worker) pending() bool {
@@ -195,6 +272,9 @@ func (w *Worker) announce(ctx context.Context) {
 	w.mu.Lock()
 	w.unsent = err != nil
 	w.mu.Unlock()
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		w.connected(err)
+	}
 	if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
 		w.log.Warn("status report failed", "error", err)
 	}

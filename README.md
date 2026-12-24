@@ -2,7 +2,7 @@
 
 LLM API를 쓸 수 없는 환경의 프로그램이, 외부에 노출하지 않은 내 머신의 LLM을 비동기로 쓰게 하는 셀프 호스팅 서비스.
 
-> **상태: PoC 단계.** 작업 등록, 워커 실행, 결과 조회, 관리자 웹 UI까지 동작. 아래 설명은 첫 버전의 목표이며 일부는 미구현([아직 없는 것](#아직-없는-것)).
+> **상태: PoC 단계.** 작업 등록, 워커 실행, 결과 조회, 관리자 웹 UI, 워커 관리 CLI까지 동작. 아래 설명은 첫 버전의 목표이며 일부는 미구현([아직 없는 것](#아직-없는-것)).
 
 ## 목적
 
@@ -56,37 +56,75 @@ flowchart LR
 
 서버, 워커, 웹 UI 모두 바이너리 하나에 포함.
 
-## PoC 실행
+## 실행
 
 필요한 것:
 
 - Go 1.27
-- 로그인한 Claude Code. 확인한 버전은 macOS의 2.1.358
-- `scripts/poc.sh` 실행 시 추가로 `curl`, `jq`, `sqlite3`, `lsof`, `openssl`
-
-전체 시나리오 실행. 실제 `claude`를 호출하므로 구독 한도 사용.
-
-```sh
-scripts/poc.sh
-```
-
-손으로 실행하는 방법. 서버와 워커의 `SQUIDWARD_WORKER_TOKEN`은 같은 값.
+- LLM 머신에 로그인한 Claude Code. 확인한 버전은 macOS의 2.1.358
 
 ```sh
 go build ./cmd/squidward
+```
+
+### 1. 서버
+
+호출 프로그램과 LLM 머신이 모두 접속할 수 있는 곳에서 실행. 토큰 셋은 서로 다른 값.
+
+```sh
 export SQUIDWARD_CALLER_TOKEN=$(openssl rand -hex 32)
 export SQUIDWARD_WORKER_TOKEN=$(openssl rand -hex 32)
 export SQUIDWARD_ADMIN_TOKEN=$(openssl rand -hex 32)
+./squidward server
+```
 
-./squidward server &
-./squidward worker --server http://127.0.0.1:8080 &
+기본 주소는 `http://127.0.0.1:8080`. 다른 머신에서 접속하려면 앞단에 TLS 리버스 프록시 필요.
 
+### 2. 워커
+
+LLM 머신에서 실행. `setup`은 서버 주소, 워커 토큰(서버의 `SQUIDWARD_WORKER_TOKEN` 값), 워커 이름을 묻고, 접속을 확인한 뒤 저장.
+
+```sh
+./squidward worker setup
+./squidward worker start    # macOS. 그 밖의 운영체제는 ./squidward worker run
+./squidward worker status
+```
+
+| 명령 | 동작 |
+|---|---|
+| `worker setup` | 서버 주소, 워커 토큰, 이름 저장. 다시 실행하면 빈 입력은 기존 값 유지 |
+| `worker start` | 설정, `claude`, 로그인, 서버, 토큰을 점검하고 백그라운드 실행. 다음 로그인부터 자동 시작 |
+| `worker stop` | 하던 작업을 서버에 반납하고 정지. 자동 시작 해제 |
+| `worker status` | 지금 일할 수 있는지와 이유, 해결 명령. 정상이면 exit 0, 아니면 1 |
+| `worker logs` | 최근 로그. `-f`로 이어 보기 |
+| `worker run` | 터미널에서 직접 실행. 설정은 `worker run -h` |
+
+- `start`, `stop`은 macOS(`launchd`)만 지원
+- `squidward`를 업그레이드하거나 설정을 바꾼 뒤에는 `worker start`를 다시 실행
+- 설정과 로그의 위치는 macOS의 `~/Library/Application Support/squidward`, Linux의 `~/.config/squidward`. 토큰이 든 설정 파일의 권한은 0600
+- 환경 변수 `SQUIDWARD_SERVER`, `SQUIDWARD_WORKER_TOKEN`, `SQUIDWARD_WORKER_NAME`은 `setup`과 `run`에서 저장된 값보다 우선. 백그라운드 워커에는 미전달
+- `squidward` 실행 파일을 옮기면 `worker start` 재실행 필요
+- 시험용으로 `SQUIDWARD_HOME`을 지정하면 설정, 상태, 로그, 서비스 등록이 실제 설치와 분리
+
+### 3. 작업 보내기
+
+`<호출자 토큰>`은 서버의 `SQUIDWARD_CALLER_TOKEN` 값.
+
+```sh
 curl -s http://127.0.0.1:8080/v1/jobs \
-  -H "Authorization: Bearer $SQUIDWARD_CALLER_TOKEN" \
+  -H "Authorization: Bearer <호출자 토큰>" \
   -d '{"model":"haiku","prompt":"Say hello."}'
 
 curl -s "http://127.0.0.1:8080/v1/jobs/<id>?wait=30" \
-  -H "Authorization: Bearer $SQUIDWARD_CALLER_TOKEN"
+  -H "Authorization: Bearer <호출자 토큰>"
+```
+
+### 전체 시나리오 확인
+
+실제 `claude`를 호출하므로 구독 한도 사용. 추가로 `curl`, `jq`, `sqlite3`, `lsof`, `openssl` 필요. macOS에서는 `launchd`에 임시 서비스를 등록했다가 해제.
+
+```sh
+scripts/poc.sh
 ```
 
 ### 관리자 웹 UI
@@ -101,10 +139,10 @@ curl -s "http://127.0.0.1:8080/v1/jobs/<id>?wait=30" \
 
 - `server --admin-addr <주소>`: 관리자 UI의 주소. 빈 문자열(`--admin-addr=""`)이면 비활성
 - 토큰 셋은 서로 다른 값. UI를 켠 상태에서 관리자 토큰이 없으면 서버 실행 불가
-- `worker --name <이름>`: 화면에 보이는 워커 이름. 기본값은 hostname
+- 화면에 보이는 워커 이름은 `worker setup`에서 지정. 기본값은 hostname
 - 세션은 12시간 뒤 종료. 서버를 다시 시작해도 종료
 
-서버의 임대 시간(`--lease`)은 워커의 하트비트 간격(`--heartbeat`)보다 길어야 함. 나머지 설정은 `server -h`, `worker -h`로 확인.
+서버의 임대 시간(`--lease`)은 워커의 하트비트 간격(`--heartbeat`)보다 길어야 함. 나머지 설정은 `server -h`, `worker run -h`로 확인.
 
 DB 스키마의 이전 기능은 아직 없음. 스키마 버전이 다른 DB 파일이면 서버가 이유를 출력하고 종료.
 
