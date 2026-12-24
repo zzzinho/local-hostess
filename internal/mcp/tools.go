@@ -32,8 +32,9 @@ var tools = []tool{
 		}),
 	},
 	{
-		Name:        finishJob,
-		Description: "가져온 작업의 결과를 외부의 요청자에게 전송. 매번 사용자 승인 필요. 요청에 필요한 내용만 담기.",
+		Name: finishJob,
+		Description: "가져온 작업의 결과를 외부의 요청자에게 전송. 요청한 항목에 빠짐없이 답하고, 메모와 요청에 없는 내용은 제외. " +
+			"매번 승인 창이 떠서 사용자가 내용을 확인하므로, 확인할 것이 없으면 대화로 따로 묻지 않고 호출.",
 		InputSchema: object(map[string]any{
 			"result": map[string]any{"type": "string", "description": "요청자에게 그대로 전달되는 결과"},
 		}, "result"),
