@@ -2,7 +2,7 @@
 
 LLM API를 쓸 수 없는 환경의 프로그램이, 외부에 노출하지 않은 내 머신의 LLM을 비동기로 쓰게 하는 셀프 호스팅 서비스.
 
-> **상태: PoC 단계.** 작업 등록, 워커 실행, 결과 조회까지 동작. 아래 설명은 첫 버전의 목표이며 관리자 웹 UI 등 일부는 미구현([아직 없는 것](#아직-없는-것)).
+> **상태: PoC 단계.** 작업 등록, 워커 실행, 결과 조회, 관리자 웹 UI까지 동작. 아래 설명은 첫 버전의 목표이며 일부는 미구현([아직 없는 것](#아직-없는-것)).
 
 ## 목적
 
@@ -76,6 +76,7 @@ scripts/poc.sh
 go build ./cmd/localhostess
 export LOCALHOSTESS_CALLER_TOKEN=$(openssl rand -hex 32)
 export LOCALHOSTESS_WORKER_TOKEN=$(openssl rand -hex 32)
+export LOCALHOSTESS_ADMIN_TOKEN=$(openssl rand -hex 32)
 
 ./localhostess server &
 ./localhostess worker --server http://127.0.0.1:8080 &
@@ -88,11 +89,27 @@ curl -s "http://127.0.0.1:8080/v1/jobs/<id>?wait=30" \
   -H "Authorization: Bearer $LOCALHOSTESS_CALLER_TOKEN"
 ```
 
+### 관리자 웹 UI
+
+서버가 API와 다른 포트에서 제공. 기본 주소는 `http://127.0.0.1:8081`, 로그인에는 `LOCALHOSTESS_ADMIN_TOKEN` 사용.
+
+- 개요: 지금 작업이 처리되는지, 워커별 상태와 멈춘 이유, 로그인 만료, 상태별 작업 수, 최근 실패
+- 작업: 상태별 목록, 요청과 결과, 시도 이력, 토큰 수
+- 조작: 대기 작업 취소, 실패 작업 다시 실행
+
+설정:
+
+- `server --admin-addr <주소>`: 관리자 UI의 주소. 빈 문자열(`--admin-addr=""`)이면 비활성
+- 토큰 셋은 서로 다른 값. UI를 켠 상태에서 관리자 토큰이 없으면 서버 실행 불가
+- `worker --name <이름>`: 화면에 보이는 워커 이름. 기본값은 hostname
+- 세션은 12시간 뒤 종료. 서버를 다시 시작해도 종료
+
 서버의 임대 시간(`--lease`)은 워커의 하트비트 간격(`--heartbeat`)보다 길어야 함. 나머지 설정은 `server -h`, `worker -h`로 확인.
+
+DB 스키마의 이전 기능은 아직 없음. 스키마 버전이 다른 DB 파일이면 서버가 이유를 출력하고 종료.
 
 ### 아직 없는 것
 
-- 관리자 웹 UI
 - 완료 7일 뒤 프롬프트와 결과 삭제. PoC에서는 계속 보관
 - 작업 중 잠자기 방지(`caffeinate`)
 - 컨테이너 이미지
