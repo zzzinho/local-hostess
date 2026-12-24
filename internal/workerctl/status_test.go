@@ -68,6 +68,11 @@ func TestEvaluate(t *testing.T) {
 			f := healthy()
 			tt.change(&f)
 			r := evaluate(f)
+			for _, w := range r.warnings {
+				if strings.HasSuffix(r.headline, w) {
+					t.Errorf("첫 줄의 이유가 주의에 반복: %q", w)
+				}
+			}
 			if r.ok != tt.ok || !strings.Contains(r.headline, tt.headline) || !slices.Equal(r.fixes, tt.fixes) ||
 				!strings.Contains(strings.Join(r.warnings, "\n"), tt.warning) {
 				t.Errorf("evaluate = %+v", r)

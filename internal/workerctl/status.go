@@ -77,7 +77,8 @@ func evaluate(f facts) report {
 		}
 	}
 	for i, p := range problems {
-		if i > 0 {
+		// 멈춘 원인이 지금도 남아 있으면 첫 줄과 같은 이유라 생략.
+		if i > 0 && !strings.HasSuffix(problems[0].reason, p.reason) {
 			r.warnings = append(r.warnings, p.reason)
 		}
 		addFix(p.fix)
