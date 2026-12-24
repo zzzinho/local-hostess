@@ -39,7 +39,7 @@ func newHarness(t *testing.T) *harness {
 type step func(*harness)
 
 func claim(h *harness) {
-	c, _, err := h.s.Claim(context.Background())
+	c, _, err := h.s.Claim(context.Background(), "")
 	if err != nil || c == nil {
 		h.t.Fatalf("claim: %v, %v", c, err)
 	}
@@ -47,7 +47,7 @@ func claim(h *harness) {
 }
 
 func noClaim(h *harness) {
-	c, _, err := h.s.Claim(context.Background())
+	c, _, err := h.s.Claim(context.Background(), "")
 	if err != nil || c != nil {
 		h.t.Fatalf("expected nothing to claim: %v, %v", c, err)
 	}

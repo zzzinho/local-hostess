@@ -1,7 +1,10 @@
 // Package api 는 서버와 워커가 공유하는 요청·응답 타입.
 package api
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 type JobRequest struct {
 	Model      string          `json:"model"`
@@ -58,6 +61,33 @@ type Outcome struct {
 	Result           string          `json:"result,omitempty"`
 	StructuredOutput json.RawMessage `json:"structured_output,omitempty"`
 	Reason           string          `json:"reason,omitempty"`
+	InputTokens      int             `json:"input_tokens,omitempty"`
+	OutputTokens     int             `json:"output_tokens,omitempty"`
+}
+
+// WorkerHeader 는 워커 API 요청에 워커 ID 를 싣는 헤더.
+const WorkerHeader = "Localhostess-Worker"
+
+type WorkerState string
+
+const (
+	Idle    WorkerState = "idle"
+	Busy    WorkerState = "running"
+	Resting WorkerState = "resting"
+	Stopped WorkerState = "stopped"
+)
+
+// WorkerStatus 는 워커의 자기 보고. 빈 LoginExpiresAt 은 알 수 없음.
+type WorkerStatus struct {
+	ID             string      `json:"id"`
+	Name           string      `json:"name"`
+	Version        string      `json:"version"`
+	RunnerVersion  string      `json:"runner_version,omitempty"`
+	LoginExpiresAt *time.Time  `json:"login_expires_at,omitempty"`
+	State          WorkerState `json:"state"`
+	// Until 은 Resting 이 끝나는 시각.
+	Until  *time.Time `json:"until,omitempty"`
+	Reason string     `json:"reason,omitempty"`
 }
 
 type Finish struct {

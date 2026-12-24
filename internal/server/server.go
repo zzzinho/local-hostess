@@ -25,6 +25,7 @@ const (
 	// 요청 상한은 claude -p 의 stdin 상한(10MB)보다 작게.
 	maxRequestBody = 4 << 20
 	maxFinishBody  = 16 << 20
+	maxStatusBody  = 16 << 10
 	// json_schema 는 명령 인자로 전달되므로 별도 상한.
 	maxSchema    = 64 << 10
 	pollInterval = 200 * time.Millisecond
@@ -52,9 +53,10 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (http.Handler, error) {
 	caller, worker := requireToken(cfg.CallerToken), requireToken(cfg.WorkerToken)
 	mux.Handle("POST /v1/jobs", caller(s.create))
 	mux.Handle("GET /v1/jobs/{id}", caller(s.get))
-	mux.Handle("POST /v1/worker/claim", worker(s.claim))
-	mux.Handle("POST /v1/worker/jobs/{id}/heartbeat", worker(s.heartbeat))
-	mux.Handle("POST /v1/worker/jobs/{id}/finish", worker(s.finish))
+	mux.Handle("POST /v1/worker/status", worker(s.status))
+	mux.Handle("POST /v1/worker/claim", worker(s.seen(s.claim)))
+	mux.Handle("POST /v1/worker/jobs/{id}/heartbeat", worker(s.seen(s.heartbeat)))
+	mux.Handle("POST /v1/worker/jobs/{id}/finish", worker(s.seen(s.finish)))
 	return mux, nil
 }
 
@@ -71,6 +73,40 @@ func requireToken(token string) func(http.HandlerFunc) http.Handler {
 			next(w, r)
 		})
 	}
+}
+
+// seen 은 워커 요청을 받을 때마다 마지막 접속 시각 갱신.
+func (s *server) seen(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if id := r.Header.Get(api.WorkerHeader); id != "" {
+			if err := s.store.Touch(r.Context(), id); err != nil {
+				s.log.Warn("touch worker failed", "error", err)
+			}
+		}
+		next(w, r)
+	}
+}
+
+func (s *server) status(w http.ResponseWriter, r *http.Request) {
+	var req api.WorkerStatus
+	if !decode(w, r, maxStatusBody, &req) {
+		return
+	}
+	switch req.State {
+	case api.Idle, api.Busy, api.Resting, api.Stopped:
+	default:
+		writeError(w, http.StatusBadRequest, "unknown worker state")
+		return
+	}
+	if req.ID == "" || len(req.ID) > 64 {
+		writeError(w, http.StatusBadRequest, "worker id is required, at most 64 bytes")
+		return
+	}
+	if err := s.store.ReportWorker(r.Context(), req); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) create(w http.ResponseWriter, r *http.Request) {
@@ -134,7 +170,7 @@ func (s *server) claim(w http.ResponseWriter, r *http.Request) {
 			return true, nil
 		}
 		var err error
-		claim, state, err = s.store.Claim(r.Context())
+		claim, state, err = s.store.Claim(r.Context(), r.Header.Get(api.WorkerHeader))
 		return claim != nil, err
 	})
 	if err != nil {
