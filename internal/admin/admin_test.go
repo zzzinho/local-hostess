@@ -3,6 +3,7 @@ package admin
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -36,7 +37,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { st.Close() })
 	h.st = st
-	h.h, err = New(st, Config{Token: "admin", CallerToken: "caller", WorkerToken: "worker", Now: now}, slog.New(slog.DiscardHandler))
+	h.h, err = New(st, Config{Token: "admin", WorkerToken: "worker", Now: now}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,14 +73,14 @@ func (h *harness) login() {
 // job 은 지정한 상태의 작업을 하나 만듦.
 func (h *harness) job(status api.Status, req api.JobRequest, result, reason string) string {
 	ctx := context.Background()
-	id, err := h.st.Create(ctx, req, "")
+	id, err := h.st.Create(ctx, "blog", req, "")
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	if status == api.Queued {
 		return id
 	}
-	claim, _, err := h.st.Claim(ctx, cmp.Or(req.Target, api.TargetWorker), "w1")
+	claim, _, err := h.st.Claim(ctx, cmp.Or(req.Target, api.TargetWorker), "", "w1")
 	if err != nil || claim.ID != id {
 		h.t.Fatalf("claim: %v %v", claim, err)
 	}
@@ -97,7 +98,7 @@ func (h *harness) job(status api.Status, req api.JobRequest, result, reason stri
 }
 
 func (h *harness) status(id string) api.Status {
-	job, err := h.st.Get(context.Background(), id)
+	job, err := h.st.Get(context.Background(), "blog", id)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -112,14 +113,13 @@ func TestNewRequiresDistinctToken(t *testing.T) {
 		token   string
 		wantErr bool
 	}{
-		{"다른 두 토큰과 다른 관리자 토큰", "admin", false},
+		{"워커 토큰과 다른 관리자 토큰", "admin", false},
 		{"관리자 토큰 없음", "", true},
-		{"호출자 토큰과 같음", "caller", true},
 		{"워커 토큰과 같음", "worker", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := New(nil, Config{Token: tt.token, CallerToken: "caller", WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
+			_, err := New(nil, Config{Token: tt.token, WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
 			if (err != nil) != tt.wantErr {
 				t.Errorf("err = %v", err)
 			}
@@ -140,6 +140,9 @@ func TestRequiresLogin(t *testing.T) {
 		{"본문 전체 보기", "GET", "/jobs/{id}/raw/prompt", ""},
 		{"작업 취소", "POST", "/jobs/{id}/cancel", ""},
 		{"작업 다시 실행", "POST", "/jobs/{id}/retry", ""},
+		{"API 키 목록", "GET", "/keys", ""},
+		{"API 키 발급", "POST", "/keys", ""},
+		{"API 키 폐기", "POST", "/keys/{key}/revoke", ""},
 		{"지어낸 세션 ID", "POST", "/jobs/{id}/cancel", "forged"},
 		{"관리자 토큰을 그대로 넣은 쿠키", "GET", "/", "admin"},
 	}
@@ -150,12 +153,21 @@ func TestRequiresLogin(t *testing.T) {
 			if tt.cookie != "" {
 				h.cookie = &http.Cookie{Name: sessionCookie, Value: tt.cookie}
 			}
-			w := h.do(tt.method, strings.ReplaceAll(tt.path, "{id}", id), nil)
+			issued, err := h.st.IssueKey(context.Background(), "blog")
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := strings.NewReplacer("{id}", id, "{key}", issued.ID).Replace(tt.path)
+			w := h.do(tt.method, path, url.Values{"name": {"intruder"}})
 			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login" || strings.Contains(w.Body.String(), "secret-prompt") {
 				t.Errorf("got %d %q %q", w.Code, w.Header().Get("Location"), w.Body)
 			}
 			if got := h.status(id); got != api.Queued {
 				t.Errorf("job status = %s", got)
+			}
+			keys, err := h.st.Keys(context.Background())
+			if err != nil || len(keys) != 1 || !keys[0].RevokedAt.IsZero() {
+				t.Errorf("keys changed: %+v %v", keys, err)
 			}
 		})
 	}
@@ -171,13 +183,19 @@ func TestLogin(t *testing.T) {
 	}{
 		{name: "관리자 토큰은 세션 발급", token: "admin", ok: true},
 		{name: "TLS 를 끝낸 프록시 뒤에서는 Secure 쿠키", token: "admin", header: []string{"X-Forwarded-Proto", "https"}, ok: true, secure: true},
-		{name: "호출자 토큰은 거절", token: "caller"},
+		{name: "발급한 API 키로는 로그인 거절", token: "{key}"},
 		{name: "워커 토큰은 거절", token: "worker"},
 		{name: "빈 토큰은 거절", token: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			w := newHarness(t).do("POST", "/login", url.Values{"token": {tt.token}}, tt.header...)
+			h := newHarness(t)
+			issued, err := h.st.IssueKey(context.Background(), "blog")
+			if err != nil {
+				t.Fatal(err)
+			}
+			token := strings.ReplaceAll(tt.token, "{key}", issued.Secret)
+			w := h.do("POST", "/login", url.Values{"token": {token}}, tt.header...)
 			cookies := w.Result().Cookies()
 			if !tt.ok {
 				if w.Code != http.StatusUnauthorized || len(cookies) != 0 {
@@ -189,7 +207,7 @@ func TestLogin(t *testing.T) {
 				t.Fatalf("got %d %v", w.Code, cookies)
 			}
 			c := cookies[0]
-			if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Secure != tt.secure || strings.Contains(c.Value, tt.token) {
+			if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Secure != tt.secure || strings.Contains(c.Value, token) {
 				t.Errorf("cookie = %+v", c)
 			}
 		})
@@ -381,7 +399,7 @@ func TestHeadline(t *testing.T) {
 func TestPortsServeOnlyTheirPaths(t *testing.T) {
 	h := newHarness(t)
 	h.login()
-	apiHandler, err := server.New(h.st, server.Config{CallerToken: "caller", WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
+	apiHandler, err := server.New(h.st, server.Config{WorkerToken: "worker"}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,6 +476,55 @@ func TestTargetIsShown(t *testing.T) {
 			h.login()
 			id := h.job(tt.status, tt.req, "r", "")
 			body := h.do("GET", strings.ReplaceAll(tt.path, "{id}", id), nil).Body.String()
+			for _, want := range tt.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing %q\n%s", want, body)
+				}
+			}
+			for _, absent := range tt.absent {
+				if strings.Contains(body, absent) {
+					t.Errorf("unexpected %q", absent)
+				}
+			}
+		})
+	}
+}
+
+func TestCallerIsShown(t *testing.T) {
+	h := newHarness(t)
+	h.login()
+	create := func(caller api.Caller, model string) string {
+		id, err := h.st.Create(context.Background(), caller, api.JobRequest{Model: model, Prompt: "p"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	// 첫 쪽을 넘기는 report 의 대기 작업과 blog 의 대기 작업 하나.
+	blogJob := create("blog", "blog-model")
+	for range store.PageSize + 1 {
+		create("report", "report-model")
+	}
+	tests := []struct {
+		name   string
+		path   string
+		want   []string
+		absent []string
+	}{
+		{"목록의 호출자", "/jobs?caller=blog", []string{`data-label="호출자">blog<`}, []string{`data-label="호출자">report<`}},
+		{"상세의 호출자", "/jobs/" + blogJob, []string{`<dt>호출자</dt><dd class="reason">blog</dd>`}, nil},
+		{"호출자 거르기는 상태 링크와 다음 쪽에도 유지", "/jobs?status=queued&caller=report", []string{
+			`href="/jobs?caller=report&amp;status=failed"`, `href="/jobs?caller=report&amp;page=2&amp;status=queued"`, `href="/jobs?status=queued"`,
+		}, []string{"blog-model"}},
+		{"호출자와 상태를 함께 거름", "/jobs?status=failed&caller=blog", []string{"해당하는 작업 없음"}, nil},
+		{"모르는 호출자는 전체", "/jobs?caller=nobody", []string{`data-label="호출자">report<`}, []string{"nobody"}},
+		{"개요의 호출자별 대기 수", "/", []string{
+			`href="/jobs?caller=blog&amp;status=queued">blog <b>1</b>`, fmt.Sprintf("report <b>%d</b>", store.PageSize+1),
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := h.do("GET", tt.path, nil).Body.String()
 			for _, want := range tt.want {
 				if !strings.Contains(body, want) {
 					t.Errorf("missing %q\n%s", want, body)

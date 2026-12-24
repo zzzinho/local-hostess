@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -21,7 +22,6 @@ import (
 )
 
 const (
-	callerTokenEnv = "SQUIDWARD_CALLER_TOKEN"
 	workerTokenEnv = "SQUIDWARD_WORKER_TOKEN"
 	adminTokenEnv  = "SQUIDWARD_ADMIN_TOKEN"
 )
@@ -73,11 +73,11 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 	if opts.Lease <= 0 || opts.TTL <= 0 || opts.MaxAttempts <= 0 {
 		return errors.New("lease, ttl and max-attempts must be positive")
 	}
-	cfg := server.Config{CallerToken: os.Getenv(callerTokenEnv), WorkerToken: os.Getenv(workerTokenEnv)}
-	if cfg.CallerToken == "" || cfg.WorkerToken == "" {
-		return fmt.Errorf("%s and %s must be set", callerTokenEnv, workerTokenEnv)
+	cfg := server.Config{WorkerToken: os.Getenv(workerTokenEnv)}
+	if cfg.WorkerToken == "" {
+		return fmt.Errorf("%s must be set", workerTokenEnv)
 	}
-	adminCfg := admin.Config{Token: os.Getenv(adminTokenEnv), CallerToken: cfg.CallerToken, WorkerToken: cfg.WorkerToken}
+	adminCfg := admin.Config{Token: os.Getenv(adminTokenEnv), WorkerToken: cfg.WorkerToken}
 	if *adminAddr != "" && adminCfg.Token == "" {
 		return fmt.Errorf("%s must be set, or disable the admin UI with --admin-addr=\"\"", adminTokenEnv)
 	}
@@ -86,6 +86,9 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
+	if err := warnWithoutKey(ctx, st, log); err != nil {
+		return err
+	}
 	handler, err := server.New(st, cfg, log)
 	if err != nil {
 		return err
@@ -99,6 +102,18 @@ func runServer(ctx context.Context, args []string, log *slog.Logger) error {
 		listeners = append(listeners, listener{"admin listening", *adminAddr, ui})
 	}
 	return serve(ctx, log, listeners)
+}
+
+// warnWithoutKey 는 유효한 API 키가 없는 서버의 다음 할 일 안내.
+func warnWithoutKey(ctx context.Context, st *store.Store, log *slog.Logger) error {
+	keys, err := st.Keys(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(keys, func(k store.APIKey) bool { return k.RevokedAt.IsZero() }) {
+		log.Warn("no active API key: issue one on the API keys page of the admin UI")
+	}
+	return nil
 }
 
 type listener struct {

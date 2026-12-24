@@ -10,6 +10,8 @@ import (
 	"github.com/zzzinho/squidward/internal/api"
 )
 
+const blog, report api.Caller = "blog", "report"
+
 type harness struct {
 	t      *testing.T
 	s      *Store
@@ -29,7 +31,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { s.Close() })
 	h.s = s
-	h.id, err = s.Create(context.Background(), api.JobRequest{Model: "m", Prompt: "p"}, "")
+	h.id, err = s.Create(context.Background(), blog, api.JobRequest{Model: "m", Prompt: "p"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +41,7 @@ func newHarness(t *testing.T) *harness {
 type step func(*harness)
 
 func claim(h *harness) {
-	c, _, err := h.s.Claim(context.Background(), api.TargetWorker, "")
+	c, _, err := h.s.Claim(context.Background(), api.TargetWorker, "", "")
 	if err != nil || c == nil {
 		h.t.Fatalf("claim: %v, %v", c, err)
 	}
@@ -47,7 +49,7 @@ func claim(h *harness) {
 }
 
 func noClaim(h *harness) {
-	c, _, err := h.s.Claim(context.Background(), api.TargetWorker, "")
+	c, _, err := h.s.Claim(context.Background(), api.TargetWorker, "", "")
 	if err != nil || c != nil {
 		h.t.Fatalf("expected nothing to claim: %v, %v", c, err)
 	}
@@ -112,7 +114,7 @@ func TestTransitions(t *testing.T) {
 			for _, s := range tt.steps {
 				s(h)
 			}
-			job, err := h.s.Get(context.Background(), h.id)
+			job, err := h.s.Get(context.Background(), blog, h.id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,26 +133,29 @@ func TestCreateIdempotency(t *testing.T) {
 	first := api.JobRequest{Model: "m", Prompt: "p"}
 	tests := []struct {
 		name    string
+		caller  api.Caller
 		key     string
 		req     api.JobRequest
 		sameID  bool
 		wantErr error
 	}{
-		{"같은 키와 같은 내용은 같은 ID", "k", first, true, nil},
-		{"키가 없으면 매번 새 작업", "", first, false, nil},
-		{"다른 키는 새 작업", "other", first, false, nil},
-		{"생략한 target 과 worker 는 같은 요청", "k", api.JobRequest{Target: api.TargetWorker, Model: "m", Prompt: "p"}, true, nil},
-		{"같은 키에 다른 내용은 거절", "k", api.JobRequest{Model: "m", Prompt: "q"}, false, ErrKeyConflict},
-		{"같은 키에 다른 target 은 거절", "k", api.JobRequest{Target: api.TargetSession, Model: "m", Prompt: "p"}, false, ErrKeyConflict},
+		{"같은 키와 같은 내용은 같은 ID", blog, "k", first, true, nil},
+		{"키가 없으면 매번 새 작업", blog, "", first, false, nil},
+		{"다른 키는 새 작업", blog, "other", first, false, nil},
+		{"생략한 target 과 worker 는 같은 요청", blog, "k", api.JobRequest{Target: api.TargetWorker, Model: "m", Prompt: "p"}, true, nil},
+		{"다른 호출자의 같은 키와 같은 내용은 새 작업", report, "k", first, false, nil},
+		{"다른 호출자의 같은 키와 다른 내용도 새 작업", report, "k", api.JobRequest{Model: "m", Prompt: "q"}, false, nil},
+		{"같은 키에 다른 내용은 거절", blog, "k", api.JobRequest{Model: "m", Prompt: "q"}, false, ErrKeyConflict},
+		{"같은 키에 다른 target 은 거절", blog, "k", api.JobRequest{Target: api.TargetSession, Model: "m", Prompt: "p"}, false, ErrKeyConflict},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t)
-			id, err := h.s.Create(context.Background(), first, "k")
+			id, err := h.s.Create(context.Background(), blog, first, "k")
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := h.s.Create(context.Background(), tt.req, tt.key)
+			got, err := h.s.Create(context.Background(), tt.caller, tt.req, tt.key)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}
@@ -177,11 +182,11 @@ func TestClaimByTarget(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t)
 			for _, target := range tt.queued {
-				if _, err := h.s.Create(context.Background(), api.JobRequest{Target: target, Prompt: "p"}, ""); err != nil {
+				if _, err := h.s.Create(context.Background(), blog, api.JobRequest{Target: target, Prompt: "p"}, ""); err != nil {
 					t.Fatal(err)
 				}
 			}
-			c, _, err := h.s.Claim(context.Background(), tt.claim, "")
+			c, _, err := h.s.Claim(context.Background(), tt.claim, "", "")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -48,13 +48,13 @@ func TestRunCommand(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer st.Close()
-			handler, err := server.New(st, server.Config{CallerToken: "c", WorkerToken: testToken}, slog.New(slog.DiscardHandler))
+			handler, err := server.New(st, server.Config{WorkerToken: testToken}, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatal(err)
 			}
 			srv := httptest.NewServer(handler)
 			defer srv.Close()
-			id, err := st.Create(context.Background(), api.JobRequest{Model: "m", Prompt: "PROMPT-TEXT"}, "")
+			id, err := st.Create(context.Background(), "blog", api.JobRequest{Model: "m", Prompt: "PROMPT-TEXT"}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -74,7 +74,7 @@ func TestRunCommand(t *testing.T) {
 			// 작업이 끝나면 종료 신호.
 			go func() {
 				for ctx.Err() == nil {
-					if job, _ := st.Get(ctx, id); job.Status == api.Succeeded {
+					if job, _ := st.Get(ctx, "blog", id); job.Status == api.Succeeded {
 						stop()
 					}
 					time.Sleep(20 * time.Millisecond)
@@ -88,7 +88,7 @@ func TestRunCommand(t *testing.T) {
 			if err != nil || state == nil {
 				t.Fatal(state, err)
 			}
-			job, err := st.Get(context.Background(), id)
+			job, err := st.Get(context.Background(), "blog", id)
 			if err != nil {
 				t.Fatal(err)
 			}

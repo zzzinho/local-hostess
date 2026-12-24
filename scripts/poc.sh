@@ -15,11 +15,11 @@ BIN=$T/squidward
 mkdir -p "$T/pids" "$T/tmp"
 # 워커의 작업 디렉터리를 T 아래에 두어 kill -9 된 워커의 잔여물도 함께 삭제.
 export TMPDIR=$T/tmp
-CALLER_TOKEN=$(openssl rand -hex 24)
+# 호출 프로그램 둘. 대부분의 시나리오는 blog 의 키인 BLOG_KEY 만 사용. 키는 서버마다 start_server 뒤에 발급.
 WORKER_TOKEN=$(openssl rand -hex 24)
 ADMIN_TOKEN=$(openssl rand -hex 24)
-export SQUIDWARD_CALLER_TOKEN=$CALLER_TOKEN SQUIDWARD_WORKER_TOKEN=$WORKER_TOKEN SQUIDWARD_ADMIN_TOKEN=$ADMIN_TOKEN
-SCENARIOS="a b c d e f g h i j k l m n o p q r s t u v w"
+export SQUIDWARD_WORKER_TOKEN=$WORKER_TOKEN SQUIDWARD_ADMIN_TOKEN=$ADMIN_TOKEN
+SCENARIOS="a b c d e f g h i j k l m n o p q r s t u v w x y z aa"
 GROUPS_PIDS=()
 
 descendants() {
@@ -80,6 +80,8 @@ start_server() { # 추가 플래그
 		if [ -n "$addr" ]; then
 			URL=http://$addr
 			ADMIN_URL=http://$(sed -n 's/.*msg="admin listening" addr=//p' "$D/server.log")
+			# 같은 DB 로 다시 시작한 서버에서는 기존 키를 계속 사용.
+			[ -e "$D/keys" ] || issue_keys
 			return
 		fi
 		sleep 0.1
@@ -96,6 +98,19 @@ start_worker() { # 이름, HOME, 추가 플래그
 	track "$WORKER_PID"
 }
 
+# 관리자 화면에서 키 발급. 원문은 발급 응답에만 있음.
+issue_key() { # 이름
+	curl -sS -m 10 -b "$D/cookie" --data-urlencode "name=$1" "$ADMIN_URL/keys" | grep -oE 'sqw_[A-Z2-7]+' | head -1
+}
+
+issue_keys() {
+	admin_post /login --data-urlencode "token=$ADMIN_TOKEN" >/dev/null
+	BLOG_KEY=$(issue_key blog)
+	REPORT_KEY=$(issue_key report)
+	[ -n "$BLOG_KEY" ] && [ -n "$REPORT_KEY" ] || { echo "키 발급 실패: $(cat "$D/server.log")"; exit 1; }
+	: >"$D/keys"
+}
+
 call() { # 메서드, 경로, 토큰, 본문, 추가 curl 인자. CODE 와 BODY 설정
 	local method=$1 path=$2 token=$3 data=$4
 	shift 4
@@ -108,16 +123,16 @@ call() { # 메서드, 경로, 토큰, 본문, 추가 curl 인자. CODE 와 BODY 
 submit() { # 본문, 추가 curl 인자
 	local data=$1
 	shift
-	call POST /v1/jobs "$CALLER_TOKEN" "$data" "$@"
+	call POST /v1/jobs "$BLOG_KEY" "$data" "$@"
 	ID=$(jq -r '.id // empty' <<<"$BODY")
 }
 
 job() { jq -nc --arg m "${2:-$MODEL}" --arg p "$1" '{model:$m,prompt:$p}'; }
 
-await() { # 작업 ID. 완료까지 long poll
+await() { # 작업 ID, 호출자 키. 완료까지 long poll
 	local i
 	for i in 1 2 3 4; do
-		call GET "/v1/jobs/$1?wait=30" "$CALLER_TOKEN" ""
+		call GET "/v1/jobs/$1?wait=30" "${2:-$BLOG_KEY}" ""
 		case $(field .status) in succeeded | failed) return ;; esac
 	done
 }
@@ -170,9 +185,9 @@ group_basic() { # a, g, h, j, l
 	[ "$code" = 202 ] && [ "$(field .status)" = succeeded ] && grep -qi pong <<<"$(field .result)"
 	report a $? "등록 $code, status=$(field .status), result=$(field .result | head -c 80 | tr '\n' ' ')"
 
-	call POST /v1/worker/claim "$CALLER_TOKEN" ""
+	call POST /v1/worker/claim "$BLOG_KEY" ""
 	[ "$CODE" = 401 ]
-	report h $? "호출자 토큰의 claim 응답 $CODE $BODY"
+	report h $? "호출자 키의 claim 응답 $CODE $BODY"
 
 	submit "$body" -H 'Idempotency-Key: poc-a'
 	local same=$ID same_code=$CODE
@@ -181,9 +196,9 @@ group_basic() { # a, g, h, j, l
 	report j $? "같은 키 재등록 $same_code, 같은 ID=$([ "$same" = "$id" ] && echo yes || echo no), 다른 내용 $CODE, 작업 $(db 'select count(*) from jobs')건"
 
 	local hits
-	hits=$(cat "$D/server.log" "$D/w.log" | grep -ciE "exactly the word|pong|$CALLER_TOKEN|$WORKER_TOKEN|$ADMIN_TOKEN")
+	hits=$(cat "$D/server.log" "$D/w.log" | grep -ciE "exactly the word|pong|$BLOG_KEY|$REPORT_KEY|$WORKER_TOKEN|$ADMIN_TOKEN")
 	[ "$hits" = 0 ] && grep -q "job reported" "$D/w.log"
-	report l $? "서버·워커 로그 $(cat "$D/server.log" "$D/w.log" | wc -l | tr -d ' ')줄 중 프롬프트·결과·토큰이 있는 줄 ${hits}개"
+	report l $? "서버·워커 로그 $(cat "$D/server.log" "$D/w.log" | wc -l | tr -d ' ')줄 중 프롬프트·결과·토큰·키가 있는 줄 ${hits}개"
 }
 
 group_schema() { # b
@@ -201,7 +216,7 @@ group_offline() { # c
 	submit "$(job 'Reply with exactly the word pong.')"
 	local id=$ID start before elapsed
 	start=$(date +%s)
-	call GET "/v1/jobs/$id?wait=3" "$CALLER_TOKEN" ""
+	call GET "/v1/jobs/$id?wait=3" "$BLOG_KEY" ""
 	elapsed=$(($(date +%s) - start))
 	before=$(field .status)
 	start_worker w "$HOME"
@@ -279,7 +294,7 @@ group_logout() { # f
 	wait "$WORKER_PID"
 	exit_code=$?
 	message=$(grep '^squidward:' "$D/out.log")
-	call GET "/v1/jobs/$id" "$CALLER_TOKEN" ""
+	call GET "/v1/jobs/$id" "$BLOG_KEY" ""
 	status=$(field .status)
 	attempts=$(db "select attempts from jobs where id='$id'")
 	start_worker ok "$HOME"
@@ -335,7 +350,7 @@ group_admin() { # m, n
 
 	local canceled retried before
 	canceled=$(admin_post "/jobs/$id/cancel")
-	call GET "/v1/jobs/$id" "$CALLER_TOKEN" ""
+	call GET "/v1/jobs/$id" "$BLOG_KEY" ""
 	before="$(field .status)($(field .reason))"
 	retried=$(admin_post "/jobs/$id/retry")
 	start_worker ok "$HOME" --name poc-worker
@@ -470,7 +485,7 @@ group_session() { # t, u, v, w
 	messages=$(jq -s 'map(select(.jsonrpc == "2.0")) | length' "$D/rpc.out")
 	marked=$(jq -rs '[.[] | select(.id == 2) | .result.tools[] | select(._meta["anthropic/requiresUserInteraction"] == true) | .name] | join(",")' "$D/rpc.out")
 	hits=$(grep -ciE "exactly the word|pong|$WORKER_TOKEN" "$D/mcp.log")
-	call GET "/v1/jobs/$sid" "$CALLER_TOKEN" ""
+	call GET "/v1/jobs/$sid" "$BLOG_KEY" ""
 	[ "$messages $(wc -l <"$D/rpc.out" | tr -d ' ') $marked $hits" = "4 4 finish_job 0" ] &&
 		[ "$(field .status)" = succeeded ] && [ "$(field .result)" = "pong from session" ]
 	report t $? "status=$(field .status), result=$(field .result), stdout ${messages}줄 모두 프로토콜, 승인 표시=$marked, MCP 로그의 토큰·본문 ${hits}줄"
@@ -490,7 +505,7 @@ group_session() { # t, u, v, w
 		[ "$(db "select status from jobs where id='$id'")" = queued ] && break
 		sleep 0.1
 	done
-	call GET "/v1/jobs/$id" "$CALLER_TOKEN" ""
+	call GET "/v1/jobs/$id" "$BLOG_KEY" ""
 	taken=$(db "select count(*) from attempts where job_id='$id'")
 	[ "$taken" -ge 1 ] && grep -q mcp__squidward__finish_job <<<"$denied" && [ -z "$(field .result)" ] && [ "$(field .status)" != succeeded ]
 	report u $? "호출한 도구=$tools, 거부=${denied:-없음}, 호출자의 status=$(field .status) result=$(field .result | head -c 40)"
@@ -498,6 +513,78 @@ group_session() { # t, u, v, w
 	released=$(db "select kind || '(' || reason || ')' from attempts where job_id='$id' order by rowid desc limit 1")
 	[ "$(state_of "$id") $released" = "queued 0 1 worker_error(세션 종료)" ]
 	report v $? "claude 종료 뒤 작업(상태 차감 시도)=$(state_of "$id"), 마지막 시도=$released"
+}
+
+# 다른 호출자의 작업 조회가 없는 작업의 조회와 상태 코드, 본문까지 같은지 확인.
+hidden_from() { # 호출자 키, 남의 작업 ID
+	local missing
+	call GET /v1/jobs/none "$1" ""
+	missing="$CODE $BODY"
+	call GET "/v1/jobs/$2?wait=30" "$1" ""
+	[ "$CODE" = 404 ] && [ "$CODE $BODY" = "$missing" ]
+}
+
+group_keys() { # aa. claude 를 부르지 않음
+	start_server
+	local first second second_code id seen key_id revoke old alive hits
+	# 실행 중인 서버에 새 프로그램 추가.
+	first=$(issue_key news)
+	call POST /v1/jobs "$first" "$(job 'Reply with exactly the word pong.')"
+	second_code=$CODE id=$(field .id)
+	second=$(issue_key news)
+	call GET "/v1/jobs/$id" "$second" ""
+	seen="$CODE $(field .status)"
+	key_id=$(db "select id from keys where caller='news' order by rowid limit 1")
+	revoke=$(admin_post "/keys/$key_id/revoke")
+	call GET "/v1/jobs/$id" "$first" ""
+	old="$CODE $BODY"
+	call GET "/v1/jobs/$id" "$second" ""
+	alive=$CODE
+	hits=$(cat "$D/server.log" "$D"/jobs.db* | grep -caE "$first|$second")
+	# news 는 같은 DB 파일 검색의 대조군.
+	[ "$second_code" = 202 ] && [ -n "$second" ] && [ "$first" != "$second" ] && [ "$seen" = "200 queued" ] && [ "$revoke" = 303 ] &&
+		[ "$old" = '401 {"error":"unauthorized"}' ] && [ "$alive" = 200 ] && [ "$hits" = 0 ] &&
+		cat "$D"/jobs.db* | grep -qa news
+	report aa $? "새 프로그램의 등록 $second_code, 두 번째 키의 조회 $seen, 폐기 $revoke 뒤 첫 키 ${old%% *}, 두 번째 키 $alive, DB 와 로그의 키 원문 ${hits}건"
+}
+
+group_callers() { # x, y, z
+	start_server
+	local first second other first_key other_key queued
+	submit "$(job 'Reply with exactly the word apple.')" -H 'Idempotency-Key: poc-x'
+	first=$ID first_key=$CODE
+	submit "$(job 'Reply with exactly the word cherry.')"
+	second=$ID
+	call POST /v1/jobs "$REPORT_KEY" "$(job 'Reply with exactly the word banana.')" -H 'Idempotency-Key: poc-x'
+	other=$(field .id) other_key=$CODE
+
+	kill "$SERVER_PID"
+	wait "$SERVER_PID" 2>/dev/null
+	start_server
+	queued=$(db "select group_concat(caller || ' ' || status, ', ') from (select * from jobs order by rowid)")
+	call GET "/v1/jobs/$other" "$REPORT_KEY" ""
+	[ "$queued" = "blog queued, blog queued, report queued" ] && [ "$(field .status)" = queued ]
+	report x $? "서버 재시작 뒤 작업=$queued, report 의 조회 status=$(field .status)"
+
+	start_worker w "$HOME"
+	local apple cherry banana order
+	await "$first"
+	apple=$(field .result)
+	await "$second"
+	cherry=$(field .result)
+	await "$other" "$REPORT_KEY"
+	banana=$(field .result)
+	order=$(sed -n 's/.*msg="job claimed".* caller=\([a-z]*\).*/\1/p' "$D/server.log" | tr '\n' ' ')
+	[ "$first_key $other_key" = "202 202" ] && [ "$first" != "$other" ] &&
+		grep -qi apple <<<"$apple" && grep -qi cherry <<<"$cherry" && grep -qi banana <<<"$banana" &&
+		[ "$order" = "blog report blog " ]
+	report y $? "같은 멱등 키 $first_key/$other_key, 다른 ID=$([ "$first" != "$other" ] && echo yes || echo no), blog=$(tr '\n' ' ' <<<"$apple $cherry"), report=$(tr '\n' ' ' <<<"$banana"), 배정 순서=$order"
+
+	local blog_sees=hidden report_sees=hidden
+	hidden_from "$BLOG_KEY" "$other" || blog_sees=visible
+	hidden_from "$REPORT_KEY" "$first" || report_sees=visible
+	[ "$blog_sees $report_sees" = "hidden hidden" ]
+	report z $? "완료된 상대 작업의 조회: blog=$blog_sees, report=$report_sees, 응답 $CODE $BODY"
 }
 
 # ---- 실행 ----
@@ -525,7 +612,7 @@ run_wave() { # 그룹 이름. claude 동시 실행 4개 이하가 되도록 묶�
 
 run_wave basic schema offline kill
 run_wave model logout tools mention
-run_wave admin service session
+run_wave admin service session callers keys
 
 failed=0
 for s in $SCENARIOS; do

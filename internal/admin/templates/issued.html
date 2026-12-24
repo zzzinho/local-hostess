@@ -1,0 +1,19 @@
+{{define "main"}}
+<h1>API 키 발급</h1>
+<p class="notice" role="status">{{if .Existing}}기존 프로그램 <b>{{.Caller}}</b> 에 키 추가{{else}}새 프로그램 <b>{{.Caller}}</b> 의 키 발급{{end}}</p>
+<p><b>지금 복사해 둘 것. 이 화면을 벗어나면 다시 볼 수 없음</b></p>
+<pre>{{.Secret}}</pre>
+<h2>사용 예시</h2>
+<p class="muted">주소는 서버의 작업 API 주소로 바꿈</p>
+<pre>SQUIDWARD_URL=http://127.0.0.1:8080
+SQUIDWARD_API_KEY={{.Secret}}
+
+curl -sS "$SQUIDWARD_URL/v1/jobs" \
+  -H "Authorization: Bearer $SQUIDWARD_API_KEY" \
+  -d '{"model":"haiku","prompt":"한 문장으로 인사"}'
+
+# 위 응답의 id 로 결과 조회
+curl -sS "$SQUIDWARD_URL/v1/jobs/&lt;id&gt;?wait=30" \
+  -H "Authorization: Bearer $SQUIDWARD_API_KEY"</pre>
+<p><a href="/keys">API 키 목록</a></p>
+{{end}}

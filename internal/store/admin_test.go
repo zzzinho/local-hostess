@@ -14,7 +14,7 @@ import (
 
 func cancel(want error) step {
 	return func(h *harness) {
-		if err := h.s.Cancel(context.Background(), h.id); !errors.Is(err, want) {
+		if _, err := h.s.Cancel(context.Background(), h.id); !errors.Is(err, want) {
 			h.t.Fatalf("cancel: got %v, want %v", err, want)
 		}
 	}
@@ -22,7 +22,7 @@ func cancel(want error) step {
 
 func retry(want error) step {
 	return func(h *harness) {
-		if err := h.s.Retry(context.Background(), h.id); !errors.Is(err, want) {
+		if _, err := h.s.Retry(context.Background(), h.id); !errors.Is(err, want) {
 			h.t.Fatalf("retry: got %v, want %v", err, want)
 		}
 	}
@@ -85,8 +85,8 @@ func TestOperatorActionsOnMissingJob(t *testing.T) {
 		name string
 		act  func(*Store) error
 	}{
-		{"없는 작업의 취소", func(s *Store) error { return s.Cancel(context.Background(), "none") }},
-		{"없는 작업의 다시 실행", func(s *Store) error { return s.Retry(context.Background(), "none") }},
+		{"없는 작업의 취소", func(s *Store) error { _, err := s.Cancel(context.Background(), "none"); return err }},
+		{"없는 작업의 다시 실행", func(s *Store) error { _, err := s.Retry(context.Background(), "none"); return err }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -100,26 +100,32 @@ func TestOperatorActionsOnMissingJob(t *testing.T) {
 func TestList(t *testing.T) {
 	h := newHarness(t)
 	for range PageSize {
-		if _, err := h.s.Create(context.Background(), api.JobRequest{Model: "m", Prompt: "p"}, ""); err != nil {
+		if _, err := h.s.Create(context.Background(), blog, api.JobRequest{Model: "m", Prompt: "p"}, ""); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := h.s.Create(context.Background(), report, api.JobRequest{Model: "m", Prompt: "p"}, ""); err != nil {
+		t.Fatal(err)
 	}
 	claim(h)
 	tests := []struct {
 		name   string
-		status api.Status
+		filter Filter
 		page   int
 		count  int
 		more   bool
 	}{
-		{"첫 쪽은 50개와 다음 쪽 있음", "", 1, PageSize, true},
-		{"마지막 쪽은 나머지", "", 2, 1, false},
-		{"상태 필터", api.Running, 1, 1, false},
-		{"범위 밖의 쪽은 빈 목록", "", 9, 0, false},
+		{"첫 쪽은 50개와 다음 쪽 있음", Filter{}, 1, PageSize, true},
+		{"마지막 쪽은 나머지", Filter{}, 2, 2, false},
+		{"상태 필터", Filter{Status: api.Running}, 1, 1, false},
+		{"호출자 필터", Filter{Caller: report}, 1, 1, false},
+		{"상태와 호출자를 함께 만족하는 작업만", Filter{Status: api.Running, Caller: report}, 1, 0, false},
+		{"호출자 필터의 다음 쪽", Filter{Caller: blog}, 2, 1, false},
+		{"범위 밖의 쪽은 빈 목록", Filter{}, 9, 0, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			jobs, more, err := h.s.List(context.Background(), tt.status, tt.page)
+			jobs, more, err := h.s.List(context.Background(), tt.filter, tt.page)
 			if err != nil || len(jobs) != tt.count || more != tt.more {
 				t.Errorf("got (%d, %v, %v), want (%d, %v)", len(jobs), more, err, tt.count, tt.more)
 			}

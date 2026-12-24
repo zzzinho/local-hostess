@@ -4,6 +4,7 @@
 <dl>
 <dt>상태</dt><dd><span class="status {{.Job.Status}}">{{.Job.Label}}</span></dd>
 {{if .Job.Reason}}<dt>이유</dt><dd class="reason">{{.Job.Reason}}</dd>{{end}}
+<dt>호출자</dt><dd class="reason">{{.Job.Caller}}</dd>
 <dt>대상</dt><dd>{{.Job.Target}}</dd>
 {{if .Job.Model}}<dt>모델</dt><dd class="reason">{{.Job.Model}}</dd>{{end}}
 <dt>등록</dt><dd>{{template "time" .Job.Created}}</dd>

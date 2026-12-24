@@ -1,8 +1,10 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +14,7 @@ import (
 	"github.com/zzzinho/squidward/internal/store"
 )
 
-type actFunc func(ctx context.Context, id string) error
+type actFunc func(ctx context.Context, id string) (api.Caller, error)
 
 // loginSoon 안에 끝나는 로그인은 주의 표시.
 const loginSoon = 72 * time.Hour
@@ -133,9 +135,9 @@ func headline(workers []workerRow) (text, level string) {
 }
 
 type jobRow struct {
-	ID, Target, Model, Status, Label, Reason, Elapsed string
-	Attempts                                          int
-	Created, Finished                                 stamp
+	ID, Caller, Target, Model, Status, Label, Reason, Elapsed string
+	Attempts                                                  int
+	Created, Finished                                         stamp
 }
 
 func jobOf(j store.JobSummary, now time.Time) jobRow {
@@ -144,7 +146,7 @@ func jobOf(j store.JobSummary, now time.Time) jobRow {
 		end = now
 	}
 	return jobRow{
-		ID: j.ID, Target: targetLabels[j.Target], Model: j.Model, Status: string(j.Status), Label: statusLabels[j.Status], Reason: j.Reason,
+		ID: j.ID, Caller: string(j.Caller), Target: targetLabels[j.Target], Model: j.Model, Status: string(j.Status), Label: statusLabels[j.Status], Reason: j.Reason,
 		Attempts: j.Attempts, Elapsed: span(end.Sub(j.QueuedAt)),
 		Created: stampOf(j.CreatedAt, now), Finished: stampOf(j.FinishedAt, now),
 	}
@@ -161,13 +163,41 @@ func jobsOf(jobs []store.JobSummary, now time.Time) []jobRow {
 type statusCount struct {
 	Status, Label string
 	Count         int
-	Active        bool
+}
+
+// link 는 작업 목록의 거르기와 쪽 이동. 빈 Href 는 링크 없음.
+type link struct {
+	Label, Href string
+	Active      bool
+}
+
+type callerCount struct {
+	Name, Href string
+	Count      int
+}
+
+func jobsURL(f store.Filter, page int) string {
+	q := url.Values{}
+	if f.Status != "" {
+		q.Set("status", string(f.Status))
+	}
+	if f.Caller != "" {
+		q.Set("caller", string(f.Caller))
+	}
+	if page > 1 {
+		q.Set("page", strconv.Itoa(page))
+	}
+	if len(q) == 0 {
+		return "/jobs"
+	}
+	return "/jobs?" + q.Encode()
 }
 
 type overviewPage struct {
 	Headline, Level string
 	// Waiting 은 워커 대상, SessionWaiting 은 작업 세션 대상. 대기 작업이 없으면 빈 문자열.
 	Waiting, SessionWaiting string
+	Callers                 []callerCount
 	Workers                 []workerRow
 	Counts                  []statusCount
 	RecentFailed            []jobRow
@@ -183,6 +213,11 @@ func waiting(b store.Backlog, now time.Time) string {
 
 func overviewOf(o store.Overview, now time.Time) overviewPage {
 	p := overviewPage{RecentFailed: jobsOf(o.RecentFailed, now)}
+	for _, b := range o.QueuedByCaller {
+		p.Callers = append(p.Callers, callerCount{
+			Name: string(b.Caller), Count: b.Count, Href: jobsURL(store.Filter{Status: api.Queued, Caller: b.Caller}, 1),
+		})
+	}
 	for _, w := range o.Workers {
 		p.Workers = append(p.Workers, workerOf(w, now))
 	}
@@ -196,22 +231,31 @@ func overviewOf(o store.Overview, now time.Time) overviewPage {
 }
 
 type listPage struct {
-	Filters []statusCount
-	Jobs    []jobRow
-	Page    int
-	// Prev 와 Next 는 해당 쪽이 없으면 0.
-	Prev, Next int
-	Status     string
+	// Statuses 와 Callers 는 서로의 선택을 유지하는 거르기. 작업이 없으면 Callers 는 빈 목록.
+	Statuses, Callers []link
+	Jobs              []jobRow
+	Page              int
+	// Prev 와 Next 는 해당 쪽이 없으면 빈 문자열.
+	Prev, Next string
 }
 
-func listOf(jobs []store.JobSummary, status api.Status, page int, more bool, now time.Time) listPage {
-	p := listPage{Jobs: jobsOf(jobs, now), Page: page, Prev: page - 1, Status: string(status)}
-	if more {
-		p.Next = page + 1
+func listOf(jobs []store.JobSummary, f store.Filter, callers []api.Caller, page int, more bool, now time.Time) listPage {
+	p := listPage{Jobs: jobsOf(jobs, now), Page: page}
+	if page > 1 {
+		p.Prev = jobsURL(f, page-1)
 	}
-	p.Filters = []statusCount{{Label: "전체", Active: status == ""}}
-	for _, s := range []api.Status{api.Queued, api.Running, api.Succeeded, api.Failed} {
-		p.Filters = append(p.Filters, statusCount{Status: string(s), Label: statusLabels[s], Active: status == s})
+	if more {
+		p.Next = jobsURL(f, page+1)
+	}
+	for _, s := range []api.Status{"", api.Queued, api.Running, api.Succeeded, api.Failed} {
+		label := cmp.Or(statusLabels[s], "전체")
+		p.Statuses = append(p.Statuses, link{label, jobsURL(store.Filter{Status: s, Caller: f.Caller}, 1), f.Status == s})
+	}
+	if len(callers) > 0 {
+		for _, c := range append([]api.Caller{""}, callers...) {
+			label := cmp.Or(string(c), "전체")
+			p.Callers = append(p.Callers, link{label, jobsURL(store.Filter{Status: f.Status, Caller: c}, 1), f.Caller == c})
+		}
 	}
 	return p
 }
@@ -315,4 +359,25 @@ func detailOf(d store.JobDetail, now time.Time) detailPage {
 		p.OutputTokens += a.OutputTokens
 	}
 	return p
+}
+
+type keyRow struct {
+	ID, Caller, Hint           string
+	Created, LastUsed, Revoked stamp
+}
+
+type keysPage struct {
+	Notice, Error string
+	Keys          []keyRow
+}
+
+func keysOf(keys []store.APIKey, now time.Time) []keyRow {
+	rows := make([]keyRow, len(keys))
+	for i, k := range keys {
+		rows[i] = keyRow{
+			ID: k.ID, Caller: string(k.Caller), Hint: k.Hint,
+			Created: stampOf(k.CreatedAt, now), LastUsed: stampOf(k.LastUsedAt, now), Revoked: stampOf(k.RevokedAt, now),
+		}
+	}
+	return rows
 }

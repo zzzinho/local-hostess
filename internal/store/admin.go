@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/zzzinho/squidward/internal/api"
@@ -21,6 +22,7 @@ const (
 // JobSummary 는 본문을 뺀 작업 정보. 진행 중인 작업의 FinishedAt 은 빈 값.
 type JobSummary struct {
 	ID       string
+	Caller   api.Caller
 	Target   api.Target
 	Model    string
 	Status   api.Status
@@ -57,9 +59,11 @@ type Backlog struct {
 type Overview struct {
 	Counts map[api.Status]int
 	// Queued 는 대상별 대기 작업. 대기 작업이 없는 대상은 항목 없음.
-	Queued       map[api.Target]Backlog
-	Workers      []Worker
-	RecentFailed []JobSummary
+	Queued map[api.Target]Backlog
+	// QueuedByCaller 는 두 대상을 합친 호출자별 대기 수. 이름순.
+	QueuedByCaller []api.CallerBacklog
+	Workers        []Worker
+	RecentFailed   []JobSummary
 }
 
 func (s *Store) Overview(ctx context.Context) (Overview, error) {
@@ -82,6 +86,9 @@ func (s *Store) Overview(ctx context.Context) (Overview, error) {
 			return err
 		}
 		if o.Queued, err = backlogs(ctx, tx); err != nil {
+			return err
+		}
+		if o.QueuedByCaller, err = callerBacklogs(ctx, tx, ""); err != nil {
 			return err
 		}
 		if o.Workers, err = s.workers(ctx, tx); err != nil {
@@ -113,12 +120,26 @@ func backlogs(ctx context.Context, tx *sql.Tx) (map[api.Target]Backlog, error) {
 	return queued, rows.Err()
 }
 
-// List 는 최신순 한 쪽. status 가 비면 전체, page 는 1부터. more 는 다음 쪽 존재 여부.
-func (s *Store) List(ctx context.Context, status api.Status, page int) (jobs []JobSummary, more bool, err error) {
+// Filter 의 빈 값은 전체.
+type Filter struct {
+	Status api.Status
+	Caller api.Caller
+}
+
+// List 는 최신순 한 쪽. page 는 1부터. more 는 다음 쪽 존재 여부.
+func (s *Store) List(ctx context.Context, f Filter, page int) (jobs []JobSummary, more bool, err error) {
 	err = s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
-		where, args := "", []any{}
-		if status != "" {
-			where, args = "WHERE status = ? ", append(args, status)
+		var conditions []string
+		var args []any
+		if f.Status != "" {
+			conditions, args = append(conditions, "status = ?"), append(args, f.Status)
+		}
+		if f.Caller != "" {
+			conditions, args = append(conditions, "caller = ?"), append(args, f.Caller)
+		}
+		where := ""
+		if len(conditions) > 0 {
+			where = "WHERE " + strings.Join(conditions, " AND ") + " "
 		}
 		args = append(args, PageSize+1, (max(page, 1)-1)*PageSize)
 		jobs, err = summaries(ctx, tx, where+`ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`, args...)
@@ -130,9 +151,30 @@ func (s *Store) List(ctx context.Context, status api.Status, page int) (jobs []J
 	return jobs, more, err
 }
 
+// Callers 는 작업이 남아 있는 호출자. 키를 폐기한 호출자도 포함. 이름순.
+func (s *Store) Callers(ctx context.Context) ([]api.Caller, error) {
+	var callers []api.Caller
+	err := s.tx(ctx, func(tx *sql.Tx, _ time.Time) error {
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT caller FROM jobs ORDER BY caller`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var c api.Caller
+			if err := rows.Scan(&c); err != nil {
+				return err
+			}
+			callers = append(callers, c)
+		}
+		return rows.Err()
+	})
+	return callers, err
+}
+
 func summaries(ctx context.Context, tx *sql.Tx, clause string, args ...any) ([]JobSummary, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, target, model, status, attempts, reason, created_at, queued_at, finished_at FROM jobs `+clause, args...)
+		`SELECT id, caller, target, model, status, attempts, reason, created_at, queued_at, finished_at FROM jobs `+clause, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +183,7 @@ func summaries(ctx context.Context, tx *sql.Tx, clause string, args ...any) ([]J
 	for rows.Next() {
 		var j JobSummary
 		var created, queued, finished sql.NullInt64
-		if err := rows.Scan(&j.ID, &j.Target, &j.Model, &j.Status, &j.Attempts, &j.Reason, &created, &queued, &finished); err != nil {
+		if err := rows.Scan(&j.ID, &j.Caller, &j.Target, &j.Model, &j.Status, &j.Attempts, &j.Reason, &created, &queued, &finished); err != nil {
 			return nil, err
 		}
 		j.CreatedAt, j.QueuedAt, j.FinishedAt = fromNanos(created), fromNanos(queued), fromNanos(finished)
@@ -195,43 +237,45 @@ func (s *Store) Detail(ctx context.Context, id string) (JobDetail, error) {
 	return d, err
 }
 
-// Cancel 은 queued 작업만 failed(canceled) 로 전이.
-func (s *Store) Cancel(ctx context.Context, id string) error {
-	return s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
-		res, err := tx.ExecContext(ctx,
-			`UPDATE jobs SET status = 'failed', reason = 'canceled', finished_at = ? WHERE id = ? AND status = 'queued'`,
-			now.UnixNano(), id)
-		return changed(ctx, tx, id, res, err)
+// Cancel 은 queued 작업만 failed(canceled) 로 전이. 반환값은 작업의 호출자.
+func (s *Store) Cancel(ctx context.Context, id string) (api.Caller, error) {
+	return s.change(ctx, id, func(now time.Time) (string, []any) {
+		return `UPDATE jobs SET status = 'failed', reason = 'canceled', finished_at = ? WHERE id = ? AND status = 'queued'`,
+			[]any{now.UnixNano(), id}
 	})
 }
 
 // Retry 는 failed 작업만 같은 ID 의 queued 로 전이. 시도 이력은 유지.
-func (s *Store) Retry(ctx context.Context, id string) error {
-	return s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE jobs SET status = 'queued', attempts = 0, reason = '', result = NULL, structured_output = NULL,
+func (s *Store) Retry(ctx context.Context, id string) (api.Caller, error) {
+	return s.change(ctx, id, func(now time.Time) (string, []any) {
+		return `UPDATE jobs SET status = 'queued', attempts = 0, reason = '', result = NULL, structured_output = NULL,
 				finished_at = NULL, queued_at = ?, expires_at = ?
 			WHERE id = ? AND status = 'failed'`,
-			now.UnixNano(), now.Add(s.opts.TTL).UnixNano(), id)
-		return changed(ctx, tx, id, res, err)
+			[]any{now.UnixNano(), now.Add(s.opts.TTL).UnixNano(), id}
 	})
 }
 
-// changed 는 갱신된 행이 없는 이유를 ErrNotFound 와 ErrStateChanged 로 구분.
-func changed(ctx context.Context, tx *sql.Tx, id string, res sql.Result, err error) error {
+// change 는 갱신된 행이 없는 이유를 ErrNotFound 와 ErrStateChanged 로 구분.
+func (s *Store) change(ctx context.Context, id string, update func(now time.Time) (string, []any)) (api.Caller, error) {
+	var caller api.Caller
+	err := s.tx(ctx, func(tx *sql.Tx, now time.Time) error {
+		query, args := update(now)
+		err := tx.QueryRowContext(ctx, query+` RETURNING caller`, args...).Scan(&caller)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		var one int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id = ?`, id).Scan(&one)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return err
+		}
+		return ErrStateChanged
+	})
 	if err != nil {
-		return err
+		return "", err
 	}
-	if n, err := res.RowsAffected(); err != nil || n > 0 {
-		return err
-	}
-	var one int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id = ?`, id).Scan(&one)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrNotFound
-	case err != nil:
-		return err
-	}
-	return ErrStateChanged
+	return caller, nil
 }
