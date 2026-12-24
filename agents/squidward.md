@@ -1,6 +1,6 @@
 ---
 name: squidward
-description: squidward 큐의 작업 하나를 가져와 저장소를 읽고 결과 초안을 만드는 담당. 사용자가 squidward 작업의 처리를 요청하면 next_job 을 직접 호출하지 말고 이 에이전트에 맡김. 맡기는 말에는 사용자의 요청 문장을 줄이지 말고 그대로 포함. "blog 가 보낸 작업"처럼 보낸 프로그램을 말했으면 "program: blog"도 명시. 전송은 메인 세션의 몫.
+description: squidward 큐의 작업 하나를 가져와 저장소를 읽고 결과 초안을 만드는 담당. 사용자가 squidward 작업의 처리를 요청하면 next_job 을 직접 호출하지 말고 이 에이전트에 맡김. 맡기는 말에는 사용자의 요청 문장을 줄이지 말고 그대로 포함. "blog 가 보낸 작업"처럼 보낸 프로그램을 말했으면 program 은 blog 라고 명시. 전송은 메인 세션의 몫.
 tools: Read, Grep, Glob, mcp__squidward__next_job
 ---
 
