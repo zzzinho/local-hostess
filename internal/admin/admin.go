@@ -41,6 +41,8 @@ var notices = map[string]string{
 	"canceled": "작업 취소 완료",
 	"retried":  "다시 실행 대기열에 등록 완료",
 	"changed":  "그 사이 작업 상태가 바뀌어 아무것도 변경하지 않음",
+	"revoked":  "키 폐기 완료",
+	"gone":     "이미 폐기한 키라 아무것도 변경하지 않음",
 }
 
 type Config struct {
@@ -74,7 +76,7 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (http.Handler, error) {
 	}
 	a := &admin{store: st, log: log, token: sha256.Sum256([]byte(cfg.Token)), now: cfg.Now,
 		pages: map[string]*template.Template{}, sessions: map[[sha256.Size]byte]time.Time{}}
-	for _, page := range []string{"login", "overview", "jobs", "job"} {
+	for _, page := range []string{"login", "overview", "jobs", "job", "keys", "issued"} {
 		t, err := template.ParseFS(files, "templates/layout.html", "templates/"+page+".html")
 		if err != nil {
 			return nil, err
@@ -93,6 +95,9 @@ func New(st *store.Store, cfg Config, log *slog.Logger) (http.Handler, error) {
 	mux.Handle("GET /jobs/{id}/raw/{field}", a.signedIn(a.raw))
 	mux.Handle("POST /jobs/{id}/cancel", a.signedIn(a.act("canceled", st.Cancel)))
 	mux.Handle("POST /jobs/{id}/retry", a.signedIn(a.act("retried", st.Retry)))
+	mux.Handle("GET /keys", a.signedIn(a.keys))
+	mux.Handle("POST /keys", a.signedIn(a.issueKey))
+	mux.Handle("POST /keys/{id}/revoke", a.signedIn(a.revokeKey))
 	return secure(http.NewCrossOriginProtection().Handler(mux)), nil
 }
 
@@ -289,4 +294,55 @@ func (a *admin) act(done string, apply actFunc) http.HandlerFunc {
 		}
 		http.Redirect(w, r, "/jobs/"+url.PathEscape(id)+"?notice="+notice, http.StatusSeeOther)
 	}
+}
+
+func (a *admin) keys(w http.ResponseWriter, r *http.Request) {
+	a.renderKeys(w, r, http.StatusOK, keysPage{Notice: notices[r.URL.Query().Get("notice")]})
+}
+
+func (a *admin) renderKeys(w http.ResponseWriter, r *http.Request, code int, p keysPage) {
+	keys, err := a.store.Keys(r.Context())
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	p.Keys = keysOf(keys, a.now())
+	a.render(w, "keys", code, view{Title: "API 키", Nav: "keys", SignedIn: true, Data: p})
+}
+
+// issueKey 는 리디렉션 없이 응답 화면에 원문을 한 번만 표시. URL 과 서버 어디에도 남지 않음.
+func (a *admin) issueKey(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+	issued, err := a.store.IssueKey(r.Context(), api.Caller(strings.TrimSpace(r.PostFormValue("name"))))
+	if errors.Is(err, store.ErrInvalidName) {
+		a.renderKeys(w, r, http.StatusBadRequest, keysPage{
+			Error: `이름은 영문이나 숫자로 시작하는 32자 이하의 영문, 숫자, ".", "_", "-"`,
+		})
+		return
+	}
+	if err != nil {
+		a.fail(w, err)
+		return
+	}
+	a.log.Info("api key issued", "key", issued.ID, "caller", issued.Caller)
+	a.render(w, "issued", http.StatusOK, view{Title: "API 키 발급", Nav: "keys", SignedIn: true, Data: issued})
+}
+
+func (a *admin) revokeKey(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	notice := "revoked"
+	caller, err := a.store.RevokeKey(r.Context(), id)
+	switch {
+	case errors.Is(err, store.ErrStateChanged):
+		notice = "gone"
+	case errors.Is(err, store.ErrKeyNotFound):
+		http.Error(w, "키 없음", http.StatusNotFound)
+		return
+	case err != nil:
+		a.fail(w, err)
+		return
+	default:
+		a.log.Info("api key revoked", "key", id, "caller", caller)
+	}
+	http.Redirect(w, r, "/keys?notice="+notice, http.StatusSeeOther)
 }

@@ -1,0 +1,41 @@
+{{define "main"}}
+<h1>API 키</h1>
+{{if .Notice}}<p class="notice" role="status">{{.Notice}}</p>{{end}}
+<form class="issue" method="post" action="/keys">
+<label for="name">프로그램 이름</label>
+<input id="name" name="name" maxlength="32" autocomplete="off" required aria-describedby="name-help{{if .Error}} name-error{{end}}"{{if .Error}} aria-invalid="true"{{end}}>
+<button class="primary">발급</button>
+</form>
+{{if .Error}}<p id="name-error" class="notice bad" role="alert">{{.Error}}</p>{{end}}
+<p id="name-help" class="muted">이미 있는 이름이면 그 프로그램의 키 추가. 기존 키는 폐기 전까지 계속 유효</p>
+{{if .Keys}}
+<table class="stack">
+<thead><tr><th>프로그램</th><th>키</th><th>발급</th><th>마지막 사용</th><th>상태</th><th>폐기</th></tr></thead>
+<tbody>
+{{range .Keys}}
+<tr>
+<td data-label="프로그램" class="reason">{{.Caller}}</td>
+<td data-label="키" class="id">…{{.Hint}}</td>
+<td data-label="발급" class="nowrap">{{template "time" .Created}}</td>
+<td data-label="마지막 사용" class="nowrap">{{template "time" .LastUsed}}</td>
+{{if .Revoked.Exact}}
+<td data-label="상태"><div><span class="status bad">폐기됨</span> {{template "time" .Revoked}}</div></td>
+<td></td>
+{{else}}
+<td data-label="상태"><span class="status ok">사용 가능</span></td>
+<td data-label="폐기"><details>
+<summary aria-label="{{.Caller}} …{{.Hint}} 폐기">폐기</summary>
+<form method="post" action="/keys/{{.ID}}/revoke">
+<p class="muted">바로 적용되며 되돌릴 수 없음</p>
+<button>{{.Caller}} …{{.Hint}} 폐기 확인</button>
+</form>
+</details></td>
+{{end}}
+</tr>
+{{end}}
+</tbody>
+</table>
+{{else}}
+<p class="muted">발급한 키 없음</p>
+{{end}}
+{{end}}

@@ -16,6 +16,7 @@
 <nav>
 <a href="/"{{if eq .Nav "overview"}} aria-current="page"{{end}}>개요</a>
 <a href="/jobs"{{if eq .Nav "jobs"}} aria-current="page"{{end}}>작업</a>
+<a href="/keys"{{if eq .Nav "keys"}} aria-current="page"{{end}}>API 키</a>
 </nav>
 <form method="post" action="/logout"><button>로그아웃</button></form>
 {{end}}

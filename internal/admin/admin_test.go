@@ -140,6 +140,9 @@ func TestRequiresLogin(t *testing.T) {
 		{"본문 전체 보기", "GET", "/jobs/{id}/raw/prompt", ""},
 		{"작업 취소", "POST", "/jobs/{id}/cancel", ""},
 		{"작업 다시 실행", "POST", "/jobs/{id}/retry", ""},
+		{"API 키 목록", "GET", "/keys", ""},
+		{"API 키 발급", "POST", "/keys", ""},
+		{"API 키 폐기", "POST", "/keys/{key}/revoke", ""},
 		{"지어낸 세션 ID", "POST", "/jobs/{id}/cancel", "forged"},
 		{"관리자 토큰을 그대로 넣은 쿠키", "GET", "/", "admin"},
 	}
@@ -150,12 +153,21 @@ func TestRequiresLogin(t *testing.T) {
 			if tt.cookie != "" {
 				h.cookie = &http.Cookie{Name: sessionCookie, Value: tt.cookie}
 			}
-			w := h.do(tt.method, strings.ReplaceAll(tt.path, "{id}", id), nil)
+			issued, err := h.st.IssueKey(context.Background(), "blog")
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := strings.NewReplacer("{id}", id, "{key}", issued.ID).Replace(tt.path)
+			w := h.do(tt.method, path, url.Values{"name": {"intruder"}})
 			if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login" || strings.Contains(w.Body.String(), "secret-prompt") {
 				t.Errorf("got %d %q %q", w.Code, w.Header().Get("Location"), w.Body)
 			}
 			if got := h.status(id); got != api.Queued {
 				t.Errorf("job status = %s", got)
+			}
+			keys, err := h.st.Keys(context.Background())
+			if err != nil || len(keys) != 1 || !keys[0].RevokedAt.IsZero() {
+				t.Errorf("keys changed: %+v %v", keys, err)
 			}
 		})
 	}

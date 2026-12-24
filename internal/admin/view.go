@@ -360,3 +360,24 @@ func detailOf(d store.JobDetail, now time.Time) detailPage {
 	}
 	return p
 }
+
+type keyRow struct {
+	ID, Caller, Hint           string
+	Created, LastUsed, Revoked stamp
+}
+
+type keysPage struct {
+	Notice, Error string
+	Keys          []keyRow
+}
+
+func keysOf(keys []store.APIKey, now time.Time) []keyRow {
+	rows := make([]keyRow, len(keys))
+	for i, k := range keys {
+		rows[i] = keyRow{
+			ID: k.ID, Caller: string(k.Caller), Hint: k.Hint,
+			Created: stampOf(k.CreatedAt, now), LastUsed: stampOf(k.LastUsedAt, now), Revoked: stampOf(k.RevokedAt, now),
+		}
+	}
+	return rows
+}
